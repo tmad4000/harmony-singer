@@ -556,8 +556,9 @@ class HarmonySinger {
             });
         });
 
-        const speakerToggle = document.getElementById('speakerModeToggle');
-        if (speakerToggle) speakerToggle.addEventListener('click', () => this.toggleSpeakerMode());
+        document.querySelectorAll('input[name="audioDevice"]').forEach(input => {
+            input.addEventListener('change', () => this.setSpeakerMode(input.value === 'speakers'));
+        });
 
         this.setMode(this.currentMode, { silent: true });
         this.setScale(this.currentScale);
@@ -736,6 +737,7 @@ class HarmonySinger {
     }
 
     setSpeakerMode(on) {
+        if (this.speakerMode === !!on) return;
         this.speakerMode = !!on;
         this.logEvent('speaker-mode', { on: this.speakerMode });
         this.renderSpeakerMode();
@@ -743,8 +745,9 @@ class HarmonySinger {
     }
 
     renderSpeakerMode() {
-        const toggle = document.getElementById('speakerModeToggle');
-        if (toggle) toggle.classList.toggle('on', this.speakerMode);
+        document.querySelectorAll('input[name="audioDevice"]').forEach(input => {
+            input.checked = input.value === (this.speakerMode ? 'speakers' : 'headphones');
+        });
         const statusText = document.getElementById('speakerModeStatus');
         if (statusText) {
             statusText.textContent = this.speakerMode
