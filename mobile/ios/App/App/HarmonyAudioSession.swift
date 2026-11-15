@@ -125,7 +125,7 @@ public class HarmonyAudioSession: CAPPlugin, CAPBridgedPlugin {
         else { type = "wired" }
         return ["outputType": type, "outputs": outputs.map { ["type": $0.portType.rawValue, "name": $0.portName] },
                 "inputs": s.currentRoute.inputs.map { ["type": $0.portType.rawValue, "name": $0.portName] },
-                "sampleRate": s.sampleRate, "bufferDuration": s.ioBufferDuration,
+                "sampleRate": s.sampleRate, "bufferDuration": s.ioBufferDuration, "outputVolume": s.outputVolume, "otherAudioPlaying": s.isOtherAudioPlaying,
                 "inputLatency": s.inputLatency, "outputLatency": s.outputLatency,
                 "category": s.category.rawValue, "mode": s.mode.rawValue,
                 "categoryOptions": Int(s.categoryOptions.rawValue), "active": active,
@@ -181,27 +181,20 @@ extension HarmonyViewController: WKScriptMessageHandler {
         try? bytes.write(to: folder.appendingPathComponent("harmony-smoke.json"), options: .atomic)
     }
     static let smokeScript = #"""
-    (()=>{
-      const failureMode=false;const realMic=false;
-      const result={secureContext:window.isSecureContext,origin:location.origin,test:'native-default-recording-notice',syntheticMic:!realMic,realUploads:0,requests:[],paintedFrames:0,errors:[]};
-      let firstPaint=null,done=false;
-      const realFetch=window.fetch.bind(window);
-      const visible=()=>{const n=document.getElementById('firstDebugNotice');if(!n)return false;const r=n.getBoundingClientRect(),s=getComputedStyle(n);return !n.hidden&&r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0&&s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0&&n.textContent.includes('Ideaflow');};
-      const paint=()=>{if(visible()){result.paintedFrames++;firstPaint??=performance.now();}if(!done)requestAnimationFrame(paint);};requestAnimationFrame(paint);
-      window.fetch=async(input,options)=>{const url=typeof input==='string'?input:input.url;if(url.includes('globalbr.ai/api/ingest/harmony/v1')){result.requests.push({path:new URL(url).pathname,method:options?.method||'GET',at:performance.now(),noticeVisible:visible(),paintedFrames:result.paintedFrames});return new Response(JSON.stringify({error:'synthetic_smoke_no_network'}),{status:503,headers:{'Content-Type':'application/json'}});}return realFetch(input,options);};
-      window.addEventListener('error',e=>result.errors.push(e.message));
-      const report=()=>{if(done)return;done=true;window.harmonySinger?.stop();result.firstPaint=firstPaint;result.defaultRecordingOn=window.harmonyDebug?.enabled===true;result.nativeRoute=window.harmonyNativeRoute;result.running=window.harmonySinger?.isRunning;result.lastError=String(window.harmonySinger?.lastError||'');result.micFailures=window.harmonySinger?.getLog().filter(e=>e.type==='mic-start-failed');result.pass=result.errors.length===0&&result.beforeSingRequests===0&&result.defaultRecordingOn&&result.requests.length>0&&(failureMode?result.micFailures?.some(e=>e.name==='NotAllowedError'&&e.capture?.constraints?.audio):result.beforeStop?.running===true&&result.beforeStop?.liveAudio===true&&result.beforeStop?.sourceAssigned===true&&result.beforeStop?.sourceContextMatches===true&&(!realMic||result.nativeRoute?.webViewCapture?.decision==='grant')&&!result.lastError&&result.micFailures?.length===0)&&result.requests.every(r=>r.paintedFrames>1&&firstPaint!==null&&r.at>firstPaint);window.webkit.messageHandlers.harmonySmoke.postMessage(result);};
-      window.addEventListener('DOMContentLoaded',()=>{
-        // Install before the native adapter's DOM listener wraps capture.
-        if(!realMic)navigator.mediaDevices.getUserMedia=async()=>{if(failureMode)throw new DOMException('Synthetic permission failure','NotAllowedError');const c=Tone.getContext().rawContext,o=c.createOscillator(),g=c.createGain(),d=c.createMediaStreamDestination();o.frequency.value=220;g.gain.value=.015;o.connect(g).connect(d);o.start();return d.stream;};
-        setTimeout(async()=>{try{
-        result.beforeSingRequests=result.requests.length;
-        document.getElementById('startBtn').click();
-        setTimeout(()=>{const h=window.harmonySinger;result.beforeStop={running:h?.isRunning,liveAudio:h?.mediaStream?.getAudioTracks().some(t=>t.readyState==='live')===true,sourceAssigned:typeof h?.micSource?.connect==='function',sourceContextMatches:h?.micSource?.context===h?.audioContext};h?.stop();},5000);
-        setTimeout(report,10000);
-      }catch(e){result.errors.push(String(e));report();}},1500);});
-      setTimeout(report,20000);
-    })();
+(()=>{
+ const result={test:'build3-WK-output-while-real-capture',realCapture:false,syntheticStimulus:true,realUploads:0,requests:[],samples:[],errors:[]};
+ const realFetch=window.fetch.bind(window),realGUM=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);let realStream,oscillators=[],finished=false;
+ window.fetch=async(input,options)=>{const u=typeof input==='string'?input:input.url;if(u.includes('globalbr.ai/api/ingest/harmony/v1')){result.requests.push({path:new URL(u).pathname,method:options?.method||'GET'});return new Response('{"error":"output_probe_no_network"}',{status:503,headers:{'Content-Type':'application/json'}});}return realFetch(input,options);};
+ window.addEventListener('error',e=>result.errors.push(e.message));
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ const finish=async()=>{if(finished)return;finished=true;try{result.native=await window.Capacitor.Plugins.HarmonyAudioSession.getRoute();}catch(e){result.errors.push(String(e));}window.harmonySinger?.stop();realStream?.getTracks().forEach(t=>t.stop());oscillators.forEach(o=>{try{o.stop();}catch(_){}});window.webkit.messageHandlers.harmonySmoke.postMessage(result);};
+ const sample=async(phase,ms,direct)=>{const h=window.harmonySinger,c=h.audioContext,start=performance.now();while(performance.now()-start<ms){const levels=h.debugAudioLevels();let directRms=null;if(direct){const x=new Float32Array(direct.fftSize);direct.getFloatTimeDomainData(x);directRms=Math.sqrt(x.reduce((a,v)=>a+v*v,0)/x.length);}result.samples.push({phase,at:performance.now(),time:c.currentTime,...levels,directRms,destinationMute:Tone.getDestination().mute,destinationVolume:Tone.getDestination().volume.value,engine:h.engine,echoMode:h.echoMode,pitch:h.lastPitch,stableMidi:h.stableMidi,sourceContextMatches:h.micSource?.context===c});await sleep(100);}};
+ window.addEventListener('DOMContentLoaded',()=>{
+  navigator.mediaDevices.getUserMedia=async constraints=>{realStream=await realGUM(constraints);result.realCapture=realStream.getAudioTracks().some(t=>t.readyState==='live');const c=Tone.getContext().rawContext,d=c.createMediaStreamDestination(),mix=c.createGain();mix.gain.value=.04;mix.connect(d);for(const [multiple,weight] of [[1,1],[2,.5],[3,.25]]){const o=c.createOscillator(),g=c.createGain();o.frequency.value=220*multiple;g.gain.value=weight;o.connect(g).connect(mix);o.start();oscillators.push(o);}return d.stream;};
+  setTimeout(async()=>{try{const h=window.harmonySinger;h.setSpeakerMode(true);document.getElementById('startBtn').click();for(let i=0;i<150;i++){if(h.lastError)throw h.lastError;if(h.isRunning&&!h.starting&&!h.calibrating&&window.harmonyNativeRoute?.active)break;await sleep(100);}if(!h.isRunning)throw new Error('engine did not start');await sample('normal',2000);h.setDebugContinuous(true);await sample('continuous',3000);const c=h.audioContext,o=c.createOscillator(),g=c.createGain(),a=c.createAnalyser();o.frequency.value=440;g.gain.value=.005;o.connect(g);g.connect(a);g.connect(c.destination);o.start();oscillators.push(o);await sample('direct-plus-harmony',1000,a);o.stop();g.disconnect();result.lastError=String(h.lastError||'');result.contextAfter={state:c.state,currentTime:c.currentTime};await finish();}catch(e){result.errors.push(String(e?.stack||e));await finish();}},1500);
+ });
+ setTimeout(()=>{result.errors.push('probe deadline');finish();},30000);
+})();
     """#
 }
 #endif
