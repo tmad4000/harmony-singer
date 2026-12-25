@@ -182,26 +182,57 @@ extension HarmonyViewController: WKScriptMessageHandler {
         try? bytes.write(to: folder.appendingPathComponent("harmony-smoke.json"), options: .atomic)
     }
     static let smokeScript = #"""
+    /* Generated-only diagnostic. Defines a callable probe; does nothing on load.
+       No microphone, fetch, app recorder/outbox, device identity or production writes. */
+    (() => {
+     'use strict';
+     window.harmonyCodecABProbe=async function(options={}) {
+      const support={},result={at:new Date().toISOString(),origin:location.origin,secureContext:isSecureContext,userAgent:navigator.userAgent,support,codecs:[],input:'generated stereo220/330Hz only',fetchCalled:false,microphoneCalled:false,productionStorageTouched:false};
+      const wait=(p,ms,label)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(label+' timed out')),ms);Promise.resolve(p).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});});
+      const failure=(e,stage)=>({stage,name:String(e?.name||'Error').slice(0,60),message:String(e?.message||e).slice(0,160)});
+      if(typeof MediaRecorder!=='function'){result.error={stage:'availability',name:'NotSupportedError',message:'MediaRecorder unavailable'};return result;}
+      for(const mime of ['audio/webm;codecs=opus','audio/mp4','audio/mp4;codecs=mp4a.40.2'])try{support[mime]=MediaRecorder.isTypeSupported(mime);}catch(e){support[mime]={error:failure(e,'support')};}
+      const dbName='harmony-generated-codec-ab-'+crypto.randomUUID();let db,context=options.context,ownContext=!context;
+      const request=p=>new Promise((resolve,reject)=>{p.onsuccess=()=>resolve(p.result);p.onerror=()=>reject(p.error);});
+      try {
+       const open=indexedDB.open(dbName,1);open.onupgradeneeded=()=>open.result.createObjectStore('chunks');db=await wait(request(open),3000,'open probe database');
+       if(!context)context=new AudioContext();await wait(context.resume(),3000,'resume generated context');result.sampleRate=context.sampleRate;result.contextState=context.state;
+       for(const mime of ['audio/webm;codecs=opus','audio/mp4']) {
+        const row={requestedMime:mime,supported:support[mime]===true,chunks:[],fresh:null,freshThirdChunk:null,idb:null};result.codecs.push(row);if(!row.supported){row.skipped='not advertised';continue;}
+        let dest,merger,recorder,oscillators=[],nodes=[],chain=Promise.resolve(),timer;
+        const prepare=async(blob,contentType)=>{let stage='blob-read';try{const buffer=await wait(blob.arrayBuffer(),5000,stage);stage='digest';const digest=await wait(crypto.subtle.digest('SHA-256',buffer),5000,stage);stage='request-build';const req=new Request('https://example.invalid/harmony-codec-probe',{method:'PUT',mode:'cors',credentials:'omit',redirect:'error',headers:{'Content-Type':contentType},body:blob});return{passed:true,bytes:buffer.byteLength,blobType:blob.type,sha256:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join(''),requestContentType:req.headers.get('Content-Type'),fetchCalled:false};}catch(e){return{passed:false,...failure(e,stage),bytes:blob.size,blobType:blob.type};}};
+        try {
+         dest=context.createMediaStreamDestination();merger=context.createChannelMerger(2);merger.connect(dest);nodes.push(merger);
+         for(const [channel,hz] of [[0,220],[1,330]]){const oscillator=context.createOscillator(),gain=context.createGain();oscillator.frequency.value=hz;gain.gain.value=.01;oscillator.connect(gain);gain.connect(merger,0,channel);oscillator.start();oscillators.push(oscillator);nodes.push(gain);}
+         recorder=new MediaRecorder(dest.stream,{mimeType:mime,audioBitsPerSecond:96000});row.recorderMimeType=recorder.mimeType;row.recorderMimeTypeAtConstruction=recorder.mimeType;
+         const stopped=new Promise((resolve,reject)=>{recorder.onstop=resolve;recorder.onerror=e=>reject(e.error||new Error('MediaRecorder error'));});
+         recorder.ondataavailable=e=>{if(!e.data.size)return;const index=row.chunks.length;row.chunks.push({bytes:e.data.size,type:e.data.type,recorderMimeTypeAtCallback:recorder.mimeType});
+          // Use different chunks: the IDB branch is never read or hashed before persistence.
+          if(index===0||index===2)chain=chain.then(async()=>{row[index===0?'fresh':'freshThirdChunk']=await prepare(e.data,row.recorderMimeType||e.data.type);});
+          if(index===1)chain=chain.then(async()=>{try{const tx=db.transaction('chunks','readwrite');tx.objectStore('chunks').put(e.data,mime);await wait(new Promise((r,j)=>{tx.oncomplete=r;tx.onerror=()=>j(tx.error);tx.onabort=()=>j(tx.error||new Error('Probe transaction aborted'));}),3000,'persist unread encoder chunk');const saved=await wait(request(db.transaction('chunks').objectStore('chunks').get(mime)),3000,'read probe chunk');const sliced=saved.slice(0,Math.min(saved.size,2*1024*1024));row.idb={unreadBeforePersistence:true,originalType:saved.type,originalBytes:saved.size,...await prepare(sliced,row.recorderMimeType||saved.type)};}catch(error){row.idb={passed:false,...failure(error,'probe-idb')};}});
+         };
+         recorder.start(2000);row.recorderState=recorder.state;row.recorderMimeTypeAfterStart=recorder.mimeType;timer=setTimeout(()=>{if(recorder.state!=='inactive')recorder.stop();},6300);await wait(stopped,10000,'encoder stop');row.recorderMimeTypeAfterStop=recorder.mimeType;await wait(chain,14000,'chunk preparation');row.passed=!!row.fresh?.passed&&!!row.freshThirdChunk?.passed&&!!row.idb?.passed&&row.chunks.length>=3;
+        }catch(e){row.error=failure(e,'codec-run');row.passed=false;}
+        finally{clearTimeout(timer);if(recorder&&recorder.state!=='inactive')recorder.stop();for(const o of oscillators)try{o.stop();o.disconnect();}catch(_){}for(const n of nodes)try{n.disconnect();}catch(_){}dest?.stream.getTracks().forEach(t=>t.stop());}
+       }
+      }catch(e){result.error=failure(e,'probe-setup');}
+      finally{db?.close();if(ownContext&&context)await context.close().catch(()=>{});try{await wait(request(indexedDB.deleteDatabase(dbName)),3000,'delete probe database');result.ownDatabaseDeleted=true;}catch(e){result.cleanupError=failure(e,'cleanup');}}
+      result.passed=result.codecs.length===2&&result.codecs.every(x=>x.supported&&x.passed)&&!result.error&&!result.cleanupError;
+      return result;
+     };
+    })();
+    
+    
     (()=>{
-      const failureMode=false;const realMic=false;
-      const result={secureContext:window.isSecureContext,origin:location.origin,test:'native-default-recording-notice',syntheticMic:!realMic,realUploads:0,requests:[],paintedFrames:0,errors:[]};
-      let firstPaint=null,done=false;
-      const realFetch=window.fetch.bind(window);
-      const visible=()=>{const n=document.getElementById('firstDebugNotice');if(!n)return false;const r=n.getBoundingClientRect(),s=getComputedStyle(n);return !n.hidden&&r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0&&s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0&&n.textContent.includes('Ideaflow');};
-      const paint=()=>{if(visible()){result.paintedFrames++;firstPaint??=performance.now();}if(!done)requestAnimationFrame(paint);};requestAnimationFrame(paint);
-      window.fetch=async(input,options)=>{const url=typeof input==='string'?input:input.url;if(url.includes('globalbr.ai/api/ingest/harmony/v1')){result.requests.push({path:new URL(url).pathname,method:input instanceof Request?input.method:options?.method||'GET',at:performance.now(),noticeVisible:visible(),paintedFrames:result.paintedFrames});return new Response(JSON.stringify({error:'synthetic_smoke_no_network'}),{status:503,headers:{'Content-Type':'application/json'}});}return realFetch(input,options);};
-      window.addEventListener('error',e=>result.errors.push(e.message));
-      const report=()=>{if(done)return;done=true;window.harmonySinger?.stop();result.firstPaint=firstPaint;result.defaultRecordingOn=window.harmonyDebug?.enabled===true;result.nativeRoute=window.harmonyNativeRoute;result.running=window.harmonySinger?.isRunning;result.lastError=String(window.harmonySinger?.lastError||'');result.micFailures=window.harmonySinger?.getLog().filter(e=>e.type==='mic-start-failed');result.pass=result.errors.length===0&&result.beforeSingRequests===0&&result.defaultRecordingOn&&result.requests.length>0&&(failureMode?result.micFailures?.some(e=>e.name==='NotAllowedError'&&e.capture?.constraints?.audio):result.beforeStop?.running===true&&result.beforeStop?.liveAudio===true&&result.beforeStop?.sourceAssigned===true&&result.beforeStop?.sourceContextMatches===true&&(!realMic||result.nativeRoute?.webViewCapture?.decision==='grant')&&!result.lastError&&result.micFailures?.length===0)&&result.requests.every(r=>r.paintedFrames>1&&firstPaint!==null&&r.at>firstPaint);window.webkit.messageHandlers.harmonySmoke.postMessage(result);};
-      window.addEventListener('DOMContentLoaded',()=>{
-        // Install before the native adapter's DOM listener wraps capture.
-        if(!realMic)navigator.mediaDevices.getUserMedia=async()=>{if(failureMode)throw new DOMException('Synthetic permission failure','NotAllowedError');const c=Tone.getContext().rawContext,o=c.createOscillator(),g=c.createGain(),d=c.createMediaStreamDestination();o.frequency.value=220;g.gain.value=.015;o.connect(g).connect(d);o.start();return d.stream;};
-        setTimeout(async()=>{try{
-        result.beforeSingRequests=result.requests.length;
-        document.getElementById('startBtn').click();
-        setTimeout(()=>{const h=window.harmonySinger;result.beforeStop={running:h?.isRunning,liveAudio:h?.mediaStream?.getAudioTracks().some(t=>t.readyState==='live')===true,sourceAssigned:typeof h?.micSource?.connect==='function',sourceContextMatches:h?.micSource?.context===h?.audioContext};h?.stop();},5000);
-        setTimeout(report,10000);
-      }catch(e){result.errors.push(String(e));report();}},1500);});
-      setTimeout(report,20000);
+    const guards={fetchCalls:0,microphoneCalls:0,errors:[]};
+    window.fetch=async()=>{guards.fetchCalls++;throw new Error('codec probe network denied');};
+    if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=async()=>{guards.microphoneCalls++;throw new Error('codec probe microphone denied');};
+    window.addEventListener('error',e=>guards.errors.push(String(e.message)));
+    window.addEventListener('DOMContentLoaded',()=>{
+    const b=document.createElement('button');b.textContent='Run generated codec probe';document.body.appendChild(b);
+    b.onclick=async()=>{try{const r=await window.harmonyCodecABProbe();r.test='isolated-WK-codec-ab';r.guards=guards;r.href=location.href;r.contextPolicy='existing native config; generated only; no mic/session prepare';window.webkit.messageHandlers.harmonySmoke.postMessage(r);}catch(e){window.webkit.messageHandlers.harmonySmoke.postMessage({test:'isolated-WK-codec-ab',error:{name:String(e.name),message:String(e.message)},guards});}};
+    b.click();
+    });
     })();
     """#
 }
