@@ -72,6 +72,15 @@ const tests = {
         const got = await p.evaluate(async f => { harmonySinger.setTestFrequency(f); await new Promise(r => setTimeout(r, 900)); return harmonySinger.stableMidi; }, cents(246.94, 35));
         assert.equal(got, 59, 'C to a B sung 35 cents sharp');
     },
+    async 'a half step sung flat with vibrato also arrives, and stays'(open) {
+        // Real frames, real pitch detection: the swing crosses back over the half-way point in every cycle.
+        for (const [from, to, flat] of [[246.94, 261.63, -40], [246.94, 261.63, -30], [329.63, 349.23, -35]]) {
+            const p = await open(`voice=1&key=C&freq=${from}`);
+            const got = await p.evaluate(async f => { harmonySinger.setTestFrequency(f); await new Promise(r => setTimeout(r, 900)); const n = harmonySinger.log.length;
+                await new Promise(r => setTimeout(r, 2500)); return { note: harmonySinger.stableMidi, later: harmonySinger.log.slice(n).filter(e => e.type === 'note').length }; }, cents(to, flat));
+            assert.deepEqual(got, { note: Math.round(69 + 12 * Math.log2(to / 440)), later: 0 }, `${from} to ${to}, ${flat} cents`);
+        }
+    },
     async 'the last of several quick mode changes wins'(open) {
         const p = await open('freq=220&key=C');
         for (const [sequence, voices] of [[['choir', 'thirds'], ['lower', 'upper']], [['choir', 'thirds', 'gospel', 'sixths', 'choir'], ['alto', 'bass', 'soprano', 'tenor']], [['jazz', 'fifths', 'choir', 'octaves'], ['lower', 'upper']]]) {

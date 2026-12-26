@@ -16,7 +16,7 @@
  *
  * Agent-testable: ?input=tone&freq=220&autostart=1 replaces the microphone with a synthetic
  * sawtooth; ?howl=3000 adds a rising pure tone to provoke the feedback guard; then call
- * window.harmonySinger.measureVoices() / measureGuard(hz) / getLog(). See test/verify_harmony.py.
+ * window.harmonySinger.measureVoices() / measureGuard(hz) / getLog() (empty while Recording is off; harmonySinger.log is not). See test/verify_harmony.py.
  * ?room=1 (&roomGain=&roomDelayMs=&roomRt60=&roomDrive=) feeds the speaker signal back into the
  * test input through a simulated room, &voice=1 makes the test singer vowel-like with vibrato;
  * measureLoop() / setTestLevel() / setRoom() drive it. See test/speaker_loop.py.
@@ -131,37 +131,49 @@ function keyDisplayName(root, type) {
 
 /**
  * Turns a stream of pitch estimates into the sung note.
- * - Within a note, a pitch may wander `hold` semitones from the note's centre (past the half-way point)
- *   before another note is considered, so vibrato near a boundary cannot make the harmony flap. A pitch that
- *   stays past half-way for `settleFrames` is no swing of vibrato: it is the next note, sung a little off.
- * - A new note must be heard for `leapFrames` frames in a row, or `nearFrames` for a neighbouring semitone,
- *   which is where vibrato and real steps look alike.
- * - Raw estimates are used, never an average across two notes: averaging invents notes nobody sang.
+ * - A pitch well inside another note (`hold` semitones from this one) is that note, once heard for `leapFrames` frames
+ *   in a row, or `nearFrames` for a neighbouring semitone, which is where vibrato and real steps look alike.
+ * - Closer than that, only the middle of the swing can tell. Over about one cycle of vibrato (`cycleFrames`), if both
+ *   the average and the half-way point between the extremes lie past `lean`, the singer is on the next note, a little
+ *   off pitch. Judging that frame by frame either flaps or never arrives.
+ * - A cycle that spans more than `maxSwing` is a leap, not vibrato: averaging it would invent notes nobody sang.
  */
 class NoteTracker {
-    constructor({ hold = 0.7, leapFrames = 2, nearFrames = 3, settleFrames = 8, gapFrames = 8 } = {}) {
-        Object.assign(this, { hold, leapFrames, nearFrames, settleFrames, gapFrames });
+    constructor({ hold = 0.8, leapFrames = 2, nearFrames = 3, cycleFrames = 8, lean = 0.57, maxSwing = 1.6, gapFrames = 8 } = {}) {
+        Object.assign(this, { hold, leapFrames, nearFrames, cycleFrames, lean, maxSwing, gapFrames });
         this.reset();
     }
-    reset() { this.note = null; this.silent = 0; this.fresh = true; this.forget(); }
+    reset() { this.note = null; this.silent = 0; this.fresh = true; this.cycle = []; this.forget(); }
     forget() { this.candidate = null; this.heard = 0; this.beyond = 0; }
     /** No voice this frame. After a short rest the next note is judged on its own, not against the last one. */
     rest() {
-        this.forget();
+        this.forget(); this.cycle = [];
         if (++this.silent >= this.gapFrames) this.fresh = true;
+    }
+    arrive(note) { this.note = note; this.fresh = false; this.cycle = []; this.forget(); return note; }
+    /** The middle of the last full cycle, or null while there is none. Of two estimates, the one nearer the current note. */
+    middle() {
+        if (this.cycle.length < this.cycleFrames) return null;
+        const low = Math.min(...this.cycle), high = Math.max(...this.cycle);
+        if (high - low > this.maxSwing) return null;
+        const mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length, half = (low + high) / 2;
+        return Math.abs(mean - this.note) < Math.abs(half - this.note) ? mean : half;
     }
     /** @param {number} midi fractional MIDI pitch. @returns {number|null} the current note. */
     update(midi) {
         this.silent = 0;
         const near = Math.round(midi), settled = this.note !== null && !this.fresh;
-        if (settled && near === this.note) { this.forget(); return this.note; }
+        this.cycle.push(midi); if (this.cycle.length > this.cycleFrames) this.cycle.shift();
+        if (settled) {
+            const middle = this.middle();
+            if (middle !== null && Math.abs(middle - this.note) > this.lean) return this.arrive(Math.round(middle));
+            if (near === this.note) { this.forget(); return this.note; }
+        }
         if (near !== this.candidate) { this.forget(); this.candidate = near; }
         this.heard++;                                                                   // frames in a row on this new note
         this.beyond = settled && Math.abs(midi - this.note) > this.hold ? this.beyond + 1 : 0;   // of those, past the hold
-        const arrived = !settled ? this.heard >= this.leapFrames
-            : this.beyond >= (Math.abs(near - this.note) === 1 ? this.nearFrames : this.leapFrames) || this.heard >= this.settleFrames;
-        if (arrived) { this.note = near; this.fresh = false; this.forget(); }
-        return this.note;
+        const arrived = settled ? this.beyond >= (Math.abs(near - this.note) === 1 ? this.nearFrames : this.leapFrames) : this.heard >= this.leapFrames;
+        return arrived ? this.arrive(near) : this.note;
     }
 }
 
@@ -2033,16 +2045,16 @@ class HarmonySinger {
         const buf = new Float32Array(this.pitchAnalyser.fftSize);
         this.trackingErrors = [];
         const run = this.pitchRun = {};
-        // Always schedules the next frame, whatever happened in this one. 30 failures within 5 s stop the app: it
-        // must not say it is listening when it is not. Counted over time, not in a row, because some of the work
-        // (the howl guard) runs only every third frame.
+        // Always schedules the next frame, whatever happened in this one. 30 failures in 100 frames stop the app: it
+        // must not say it is listening when it is not. Not counted in a row, because some of the work (the howl guard)
+        // runs only every third frame, and not by the clock, because a slow phone or a background tab has few frames.
         const detect = () => {
             if (!this.isRunning || run !== this.pitchRun) return;
             try {
                 frame();
             } catch (error) {
-                const now = performance.now();
-                this.trackingErrors = this.trackingErrors.filter(t => now - t < 5000).concat(now);
+                const n = this.frameCounter;
+                this.trackingErrors = this.trackingErrors.filter(f => n - f < 100).concat(n);
                 if (this.trackingErrors.length === 1) {
                     console.error('Pitch tracking error:', error);
                     this.logEvent('error', { message: String(error?.message), name: error?.name, during: 'pitch-tracking' });
