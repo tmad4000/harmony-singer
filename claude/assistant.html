@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Harmony</title>
+<!-- Harmony for a voice assistant to embed: no recording, upload, analytics or self-update. See ASSISTANT.md. -->
+<script src="vendor/Tone-14.8.49.js"></script>
+<script src="vendor/SignalsmithStretch.js"></script>
+<script src="echo-canceller.js"></script>
+<link rel="stylesheet" href="assistant.css">
+</head>
+<body>
+<main>
+  <div class="read">
+    <h1 id="hello">Sing a note.<span>Harmonies follow, in key.</span></h1>
+    <p id="note" class="note" hidden></p>
+    <label class="key">Key
+      <select id="keyPick" aria-label="Key">
+        <option value="auto">Auto</option>
+        <option value="C">C</option><option value="C#">D♭</option><option value="D">D</option><option value="D#">E♭</option>
+        <option value="E">E</option><option value="F">F</option><option value="F#">F♯</option><option value="G">G</option>
+        <option value="G#">A♭</option><option value="A">A</option><option value="A#">B♭</option><option value="B">B</option>
+      </select>
+      <select id="scalePick" aria-label="Major or minor"><option value="major">major</option><option value="minor">minor</option></select>
+    </label>
+  </div>
+  <canvas id="stage" role="img" aria-label="Your pitch and the harmony"></canvas>
+  <div class="chips" role="group" aria-label="Harmony">
+    <button data-mode="thirds" data-position="above">Third above</button>
+    <button data-mode="thirds" data-position="below">Third below</button>
+    <button data-mode="fifths" data-position="above">Fifth</button>
+    <button data-mode="octaves" data-position="below">Octave</button>
+    <button data-mode="choir">Choir</button>
+  </div>
+  <div class="hero">
+    <button id="sing" aria-pressed="false" aria-describedby="say"><span class="glyph" aria-hidden="true"></span><span id="singLabel">Sing</span></button>
+    <p id="say" role="status">Use headphones.</p>
+  </div>
+</main>
+<!-- The engine writes to these; this page shows the same things its own way. -->
+<div hidden>
+  <button id="startBtn"></button><div id="status"></div><div id="currentNote"></div><div id="frequency"></div><canvas id="waveform"></canvas><div id="simpleHarmony"></div><div id="choirLayout"></div>
+</div>
+<script src="quiet-voice-gate.js"></script>
+<script src="harmony-app.js"></script>
+<script src="harmony-control.js"></script>
+<script src="assistant.js"></script>
+</body>
+</html>
