@@ -3,10 +3,11 @@
 // how long the microphone takes to change hands, how late the harmony is, and whether leakage feeds back.
 //   node handover/measure.cjs            generated voice, no real microphone or speaker
 //   ... --handover        only the microphone handover (half a minute)
-//   ... --real            this Mac's own microphone, no sound; add --sound for a one-second "shh" that measures the room
+//   ... --real            this Mac's own microphone, muted: nothing is played
+//   ... --real --sound    PLAYS the harmony and a one-second "shh" on this Mac's speakers, to measure the room
 const fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path');
 const { chromium, chromePath, writeVoiceWav } = require('../lib/browser.cjs');
-const ROOT = path.resolve(__dirname, '../..'), REAL = process.argv.includes('--real'), ROUNDS = Number(process.env.ROUNDS || 12);
+const ROOT = path.resolve(__dirname, '../..'), REAL = process.argv.includes('--real'), SOUND = REAL && process.argv.includes('--sound'), ROUNDS = Number(process.env.ROUNDS || 12);
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
     const file = path.join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname));
@@ -26,7 +27,6 @@ async function handover(browser, base) {
     for (let i = 0; i < ROUNDS; i++) {
         const a = await page.evaluate(() => toHarmony()); if (a.error) throw new Error(a.error);
         to.push(a); await page.waitForTimeout(700);
-        if (REAL && i === 0) console.log('recognition while Harmony has the mic:', JSON.stringify(await page.evaluate(() => recognitionWhileSinging())));
         back.push(await page.evaluate(() => toAssistant())); await page.waitForTimeout(500);
     }
     await page.context().close();
@@ -83,22 +83,25 @@ async function feedback(browser, base, speaker, mode, leakDb) {
 async function acoustic(browser, base) {
     const page = await (await browser.newContext({ permissions: ['microphone'], serviceWorkers: 'block' })).newPage();
     await page.goto(base + 'index.html?speaker=1&check=1&debug=0'); await page.waitForFunction(() => window.harmonySinger?.start);
-    const r = await page.evaluate(async () => { const h = harmonySinger; h.masterGain; await h.start(); const out = { check: h.checkResult, output: h.outputLabel }; h.stop(); return out; });
+    const r = await page.evaluate(async () => { const h = harmonySinger; await h.start(); const out = { check: h.checkResult, output: h.outputLabel }; h.stop(); return out; });
     await page.context().close(); return r;
 }
 
 server.listen(0, '127.0.0.1', async () => {
     const base = `http://127.0.0.1:${server.address().port}/`, args = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'];
-    if (!REAL) args.push('--mute-audio', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + writeVoiceWav(path.join(os.tmpdir(), `harmony-handover-${process.pid}.wav`)));
+    if (!SOUND) args.push('--mute-audio');
+    if (!REAL) args.push('--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + writeVoiceWav(path.join(os.tmpdir(), `harmony-handover-${process.pid}.wav`)));
     const browser = await chromium.launch({ headless: !REAL, executablePath: chromePath(), args });
     try {
-        const report = { when: new Date().toISOString(), host: `${os.cpus()[0].model}, macOS ${os.release()}`, load: os.loadavg()[0].toFixed(1), chrome: browser.version(), microphone: REAL ? 'real' : 'generated' };
+        const report = { when: new Date().toISOString(), host: `${os.cpus()[0].model}, macOS ${os.release()}`, load: os.loadavg()[0].toFixed(1), chrome: browser.version(), microphone: REAL ? 'real' : 'generated', muted: !SOUND };
         report.handover = await handover(browser, base);
-        if (REAL) { if (process.argv.includes('--sound')) report.acoustic = await acoustic(browser, base); }
+        if (REAL) { if (SOUND) report.acoustic = await acoustic(browser, base); }
         else if (!process.argv.includes('--handover')) {
             report.engineDelayMs = await engineDelay(browser, base);
-            report.feedback = [];
-            for (const mode of ['thirds', 'unison']) for (const speaker of [0, 1]) for (const leak of [-30, -20, -12, -6, 0]) report.feedback.push(await feedback(browser, base, speaker, mode, leak));
+            const cases = [];
+            for (const mode of ['thirds', 'unison']) for (const speaker of [0, 1]) for (const leak of [-30, -20, -12, -6, -3, 0]) cases.push([speaker, mode, leak]);
+            report.feedback = [];   // four at a time: each has its own page and simulated room
+            while (cases.length) report.feedback.push(...await Promise.all(cases.splice(0, 4).map(c => feedback(browser, base, ...c))));
         }
         console.log(JSON.stringify(report, null, 1));
     } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); server.close(); }

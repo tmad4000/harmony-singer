@@ -63,14 +63,6 @@ async function toAssistant() {
     const heard = await until(() => assistant.level() > (params.has('real') ? 1e-5 : 0.002));
     return { stopped, harmonyMicEnded: ended, attached, heard: heard && heard - t0 };
 }
-/** Real microphone only: can the browser's speech recognition listen while Harmony is singing? */
-async function recognitionWhileSinging(ms = 4000) {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) return { supported: false };
-    const rec = new SR(), events = []; rec.continuous = true;
-    for (const name of ['audiostart', 'speechstart', 'error', 'end']) rec['on' + name] = e => events.push(e.error ? `${name}:${e.error}` : name);
-    rec.start(); await sleep(ms); rec.abort();
-    return { supported: true, events, harmonyStillRunning: singer().isRunning, harmonyMic: singer().mediaStream?.getAudioTracks()[0]?.readyState };
-}
 const show = v => { document.getElementById('out').textContent = JSON.stringify(v); };
 document.getElementById('toHarmony').onclick = () => toHarmony().then(show);
 document.getElementById('toAssistant').onclick = () => toAssistant().then(show);
