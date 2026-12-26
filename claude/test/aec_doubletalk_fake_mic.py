@@ -51,7 +51,8 @@ def run_case(p, wav, total, name, query, tweak):
     browser = p.chromium.launch(headless=True, args=[
         "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
         f"--use-file-for-fake-audio-capture={wav}%noloop",
-        "--autoplay-policy=no-user-gesture-required"])
+        "--autoplay-policy=no-user-gesture-required",
+              "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost"])
     ctx = browser.new_context(permissions=["microphone"])
     page = ctx.new_page()
     t0 = time.time()
@@ -59,14 +60,14 @@ def run_case(p, wav, total, name, query, tweak):
     page.wait_for_function("window.harmonySinger && window.harmonySinger.isRunning", timeout=20000)
     if tweak == "mute":
         page.evaluate("window.harmonySinger.harmonyVolume = 0; window.harmonySinger.updateGains()")
-    start = page.evaluate("window.harmonySinger.getLog().find(e => e.type === 'start')")
+    start = page.evaluate("window.harmonySinger.log.find(e => e.type === 'start')")
     rows = []
     while time.time() - t0 < total + 1.0:
         g = page.evaluate("window.harmonySinger.measureGuard(0)")
         st = page.evaluate("({pitch: window.harmonySinger.smoothedPitch, present: window.harmonySinger.voicePresent, out: window.harmonySinger.measureBacking().instRms})")
         rows.append((time.time() - t0, g["inputRms"], st["pitch"], g["harmonicVoice"], g["gateOpen"], len(g["notches"]), st["present"]))
         time.sleep(0.1)
-    log = page.evaluate("window.harmonySinger.getLog()")
+    log = page.evaluate("window.harmonySinger.log")
     browser.close()
     wins = singing_windows()
     sing = [r for r in rows if any(a <= r[0] <= b for a, b in wins)]

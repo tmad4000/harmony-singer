@@ -1,8 +1,9 @@
 # Noos beta debug uploader
 
 This release configures the write-only Noos drop-box at
-`https://globalbr.ai/api/ingest/harmony/v1` and enables beta transfer by default,
-respecting a prior Recording off choice. Root explicitly chose the disclosed
+`https://globalbr.ai/api/ingest/harmony/v1`. Recording, and so transfer, is **off
+until the person turns Recording on**, and that choice is remembered. (Until
+December 2026 it was on by default.) Root explicitly chose the disclosed
 option(a), then accepted backend .46/source09181c6 pilot receipt SHA256
 `66f92f8d576ad591912081784d37b5e38956437b79fed0c0e2a89f9952c51e54`.
 The notice names Ideaflow, and Privacy identifies Jacob/team including AI assistants.

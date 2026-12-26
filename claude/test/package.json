@@ -1,0 +1,6 @@
+{
+  "name": "harmony-singer-tests",
+  "private": true,
+  "scripts": { "test": "node run-all.cjs" },
+  "devDependencies": { "playwright": "1.57.0" }
+}

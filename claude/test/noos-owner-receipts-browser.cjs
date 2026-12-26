@@ -1,4 +1,4 @@
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const {launchWithRecording,chromePath}=require('./lib/browser.cjs');
 const { readFile } = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
@@ -31,9 +31,9 @@ async function waitForStore(page, predicate) {
 }
 
 (async () => {
-  const browser = await chromium.launch({
+  const browser = await launchWithRecording({
     headless: true, chromiumSandbox: true,
-    executablePath: process.env.HARMONY_CHROME || '/opt/google/chrome/chrome',
+    executablePath:chromePath(),
     args: ['--host-resolver-rules=MAP * ~NOTFOUND'],
   });
   try {

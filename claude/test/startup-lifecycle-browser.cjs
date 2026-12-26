@@ -2,7 +2,7 @@
 // Real browser GUM/fake hardware, real Tone/Signalsmith factories with controlled awaits.
 // All URLs are fulfilled locally or blocked. No private microphone fixtures are used.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'/home/dev/agent-worktrees/paseo-tab-local-splits-20261114/node_modules/playwright');
+const {launchWithRecording,chromePath,isPageview}=require('./lib/browser.cjs');
 const ROOT=process.env.HARMONY_SOURCE_ROOT||path.resolve(__dirname,'..');
 const OUT=process.env.HARMONY_TEST_OUTPUT||'/tmp/harmony-startup-lifecycle-'+process.pid;
 const ORIGIN='https://harmony-startup.test';
@@ -12,11 +12,11 @@ function sample(){const rate=48000,frames=12000,b=Buffer.alloc(44+frames*2);b.wr
 (async()=>{
  fs.mkdirSync(OUT,{recursive:true,mode:0o700});const engineSha=hash(),results=[],wav=sample();
  for(const boundary of cases){
-  const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:'/opt/google/chrome/chrome',args:['--mute-audio','--autoplay-policy=no-user-gesture-required','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
+  const browser=await launchWithRecording({headless:true,chromiumSandbox:true,executablePath:chromePath(),args:['--mute-audio','--autoplay-policy=no-user-gesture-required','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
   const errors=[],blocked=[],pianoFixtures=[];let evidence;
   try{
    const context=await browser.newContext({permissions:['microphone'],serviceWorkers:'block'}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
-   await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin===ORIGIN){const f=path.resolve(ROOT,decodeURIComponent(url.pathname.slice(1)||'index.html'));return f.startsWith(ROOT+'/')?route.fulfill({path:f}):route.abort();}if(url.origin==='https://tonejs.github.io'&&url.pathname.startsWith('/audio/salamander/')&&url.pathname.endsWith('.mp3')){pianoFixtures.push(1);return route.fulfill({body:wav,contentType:'audio/wav'});}blocked.push({origin:url.origin,method:route.request().method()});return route.abort();});
+   await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin===ORIGIN){const f=path.resolve(ROOT,decodeURIComponent(url.pathname.slice(1)||'index.html'));return f.startsWith(ROOT+'/')?route.fulfill({path:f}):route.abort();}if(url.origin==='https://tonejs.github.io'&&url.pathname.startsWith('/audio/salamander/')&&url.pathname.endsWith('.mp3')){pianoFixtures.push(1);return route.fulfill({body:wav,contentType:'audio/wav'});}!isPageview(route.request())&&blocked.push({origin:url.origin,method:route.request().method()});return route.abort();});
    await context.addInitScript(()=>{window.__encoderCount=0;const Original=window.MediaRecorder;if(Original)window.MediaRecorder=new Proxy(Original,{construct(t,a){window.__encoderCount++;return Reflect.construct(t,a,t);}});});
    await page.goto(ORIGIN+'/?speaker=1&debug=0&check=0');
    await page.evaluate(async boundary=>{

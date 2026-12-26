@@ -53,7 +53,7 @@ def run_mode(page, speaker):
     page.goto(BASE + f"?autostart=1&speaker={'1' if speaker else '0'}&key=C&engine=stretch&log=1")
     page.wait_for_function("window.harmonySinger && window.harmonySinger.isRunning", timeout=20000)
     page.wait_for_timeout(1500)
-    start_ev = page.evaluate("window.harmonySinger.getLog().find(e => e.type === 'start')")
+    start_ev = page.evaluate("window.harmonySinger.log.find(e => e.type === 'start')")
     actual = (start_ev or {}).get("actual", {})
     # baseline (room) level at the tone frequency
     base = []
@@ -81,7 +81,8 @@ def run_mode(page, speaker):
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False,
-                                    args=["--autoplay-policy=no-user-gesture-required", "--window-size=900,700"])
+                                    args=["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+                                          "--autoplay-policy=no-user-gesture-required", "--window-size=900,700"])
         ctx = browser.new_context(permissions=["microphone"], viewport={"width": 900, "height": 700})
         page = ctx.new_page()
         errors = []
