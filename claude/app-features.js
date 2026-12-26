@@ -1,7 +1,7 @@
 /* Keep version.json and this identifier in sync whenever the site is released. */
 (() => {
-    const VERSION = '2026-12-26-recording-opt-in-1';
-    const BUILD_TIME = '2026-12-26T18:25:46Z';
+    const VERSION = '2026-12-26-output-guard-1';
+    const BUILD_TIME = '2026-12-26T19:34:27Z';
     const KEY = 'harmony-singer-settings-v1';
     const params = new URLSearchParams(location.search);
     const selects = { keyRoot: 'key', engineSelect: 'engine', backingSelect: 'backing', backingStyleSelect: 'backingStyle', recordMode: 'recordmode' };

@@ -1,3 +1,7 @@
+## 2026-12-26-output-guard-1
+
+Harmony limits sudden peaks before playback and recording. On iPhone and iPad, pitch detection keeps its quiet-note boost. Headphone playback skips that boost, so quiet notes can sound softer. Recording still starts off.
+
 ## 2026-12-26-recording-opt-in-1
 
 **Recording is off until someone turns it on.** It used to be on for a new visitor, which sent microphone audio to Ideaflow by default. A saved choice, either way, is kept.
