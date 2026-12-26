@@ -420,6 +420,7 @@ class HarmonySinger {
         this.reverb = null;
         this.chorus = null;
         this.masterGain = null;
+        this.outputCompressor = null;
         this.limiter = null;
         this.dryGain = null;
 
@@ -1516,6 +1517,14 @@ class HarmonySinger {
 
             // ---- guarded input: [highpass -> notch bank] in speaker mode, straight through otherwise
             this.isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);this.inputMakeup=this.isIOS?4:1;this.mic = new Tone.Gain(this.inputMakeup);this.logEvent('input-makeup',{gain:this.inputMakeup,platform:this.isIOS?'iOS':'other'});
+            // Pitch detection still needs quiet notes. The monitor and shifters must
+            // never play a loud note through the previous quiet note's iOS boost.
+            this.analysisGain = this.isIOS ? new Tone.Gain(this.inputMakeup) : null;
+            if (this.analysisGain) {
+                this.mic.gain.value = 1;
+                this.mic.connect(this.analysisGain);
+            }
+            const analysisInput = this.analysisGain || this.mic;
             this.notchNodes = [];
             this.notches = [];
             if (this.speakerMode) {
@@ -1543,13 +1552,13 @@ class HarmonySinger {
             // ---- analysers on the guarded input
             this.pitchAnalyser = ctx.createAnalyser();
             this.pitchAnalyser.fftSize = 2048;
-            this.mic.connect(this.pitchAnalyser);
+            analysisInput.connect(this.pitchAnalyser);
             this.postGuardAnalyser = ctx.createAnalyser();
             this.postGuardAnalyser.fftSize = 4096;
             this.postGuardAnalyser.smoothingTimeConstant = 0.2;
-            this.mic.connect(this.postGuardAnalyser);
+            analysisInput.connect(this.postGuardAnalyser);
             this.analyser = new Tone.Analyser('waveform', 2048);
-            this.mic.connect(this.analyser);
+            analysisInput.connect(this.analyser);
 
             // ---- effects and output
             this.chorus = new Tone.Chorus({ frequency: 1.5, delayTime: 3.5, depth: 0.7, wet: this.chorusAmount });
@@ -1558,7 +1567,17 @@ class HarmonySinger {
             await this.reverb.ready; // Constructor already generates the impulse response.
             checkCurrent();
             this.masterGain = new Tone.Gain(1);
-            this.limiter = new Tone.Limiter(-3);
+            // The compressor can overshoot during a sudden input jump after quiet singing.
+            // Keep its normal dynamics, then bound each sample before playback, metering,
+            // echo cancellation and recording. The soft knee adds no lookahead delay.
+            this.outputCompressor = new Tone.Limiter(-3);
+            this.limiter = new Tone.WaveShaper(x => {
+                const knee = 0.6, width = 0.107;    // ceiling 0.707, just below -3 dBFS
+                const excess = Math.abs(x) - knee;
+                if (excess <= 0) return x;
+                return Math.sign(x) * (knee + width * Math.tanh(excess / width));
+            }, 4097);
+            this.outputCompressor.connect(this.limiter);
             this.dryGain = new Tone.Gain(this.speakerMode ? 0 : this.dryVolume);
             this.gateGain = new Tone.Gain(1);
             this.trimGain = new Tone.Gain(1);
@@ -1592,9 +1611,9 @@ class HarmonySinger {
                 this.monoNode.channelCountMode = 'explicit';
                 this.monoNode.channelInterpretation = 'speakers';
                 Tone.connect(this.masterGain, this.monoNode);
-                Tone.connect(this.monoNode, this.limiter);
+                Tone.connect(this.monoNode, this.outputCompressor);
             } else {
-                this.masterGain.connect(this.limiter);
+                this.masterGain.connect(this.outputCompressor);
             }
             this.limiter.toDestination();
             this.outTap = ctx.createAnalyser();
@@ -2111,10 +2130,10 @@ class HarmonySinger {
         this.currentChord = null;
         this.voicePresent = false;
         if (this.instTap) { try { this.instTap.disconnect(); } catch (e) { /* ignore */ } this.instTap = null; }
-        [this.mic, this.gateGain, this.trimGain, this.lpFilter, this.chorus, this.reverb, this.masterGain, this.limiter, this.dryGain, this.analyser, this.instGain]
+        [this.mic, this.analysisGain, this.gateGain, this.trimGain, this.lpFilter, this.chorus, this.reverb, this.masterGain, this.outputCompressor, this.limiter, this.dryGain, this.analyser, this.instGain]
             .forEach(n => { if (n) { try { n.dispose(); } catch (e) { /* ignore */ } } });
-        this.mic = null; this.gateGain = null; this.trimGain = null; this.lpFilter = null; this.chorus = null; this.reverb = null;
-        this.masterGain = null; this.limiter = null; this.dryGain = null; this.analyser = null; this.instGain = null;
+        this.mic = null; this.analysisGain = null; this.gateGain = null; this.trimGain = null; this.lpFilter = null; this.chorus = null; this.reverb = null;
+        this.masterGain = null; this.outputCompressor = null; this.limiter = null; this.dryGain = null; this.analyser = null; this.instGain = null;
         this.smoothedPitch = null;
         this.noteTracker?.reset();
         this.playedPitchTail = [];
@@ -2178,7 +2197,7 @@ class HarmonySinger {
             // original classifier/controller contract, including initial shifts.
             const independentPolicy = this.usesIndependentNearEvidence();
             const decision=this.quietVoiceGate.update({now,rms,pitch,speaker:this.speakerMode,pureTone:this.pureTone,harmonic:this.harmonicVoice,stats:this.aecStats,coupling:this.loopControl?.coupling||1,couplingKnown:!!this.loopControl?.couplingKnown,confirmedHowl:this.notches.some(n=>n.active),independentPolicy,playedPitchesHz:independentPolicy?this.playedPitchesHz():[],referenceActive:this.aecStats?null:!!this.gateOpen});this.voiceDecision=decision;voiced=decision.voiced;const voiceLike=voiced&&(!this.pureTone||this.harmonicVoice||decision.allowTonal);
-            if(this.isIOS&&this.mic){const rawLevel=this.aecStats?.outPow>0?Math.sqrt(this.aecStats.outPow):rms/Math.max(1,this.inputMakeup);const target=Math.min(4,Math.max(1,.02/Math.max(rawLevel,.005)));this.inputMakeup+=(target-this.inputMakeup)*(target<this.inputMakeup?.2:.025);this.mic.gain.rampTo(this.inputMakeup,.12);}
+            if(this.isIOS&&this.mic){const rawLevel=this.aecStats?.outPow>0?Math.sqrt(this.aecStats.outPow):rms/Math.max(1,this.inputMakeup);const target=Math.min(4,Math.max(1,.02/Math.max(rawLevel,.005)));this.inputMakeup+=(target-this.inputMakeup)*(target<this.inputMakeup?.2:.025);(this.analysisGain || this.mic).gain.rampTo(this.inputMakeup,.12);}
 
             // Speaker mode with the canceller: ask the loop controller whether what we hear is the
             // singer or just the part of our own harmonies the canceller could not remove. Leftover
