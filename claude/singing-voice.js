@@ -6,6 +6,7 @@
     'use strict';
     const ATTACK = 0.07, RELEASE = 0.16;                    // seconds; the two overlap on a step, so it sounds sung, not played
     const LOOP_FROM = 1.5, LOOP_TAIL = 0.6, BLEND = 0.5;    // the steady part of a vowel, repeated without a seam
+    const PATIENCE = 10_000;                                // ms for the recordings to arrive; after that the change is refused, not made late
     const REACH = 3;                                        // semitones a recording may be moved before it stops sounding like a person
     const toMidi = name => { const m = /^([A-G])(#|s|b)?(-?\d)$/.exec(name); return m ? { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]] + ({ '#': 1, s: 1, b: -1 }[m[2]] || 0) + 12 * (Number(m[3]) + 1) : null; };
 
@@ -25,7 +26,7 @@
         /** Once per page; a failed download is tried again next time. */
         load(context) {
             this.loading ||= Promise.all(this.files.map(async ({ midi, url }) => {
-                const answer = await fetch(url); if (!answer.ok) throw new Error(`${answer.status} for a recording`);
+                const answer = await fetch(url, { signal: AbortSignal.timeout(PATIENCE) }); if (!answer.ok) throw new Error(`${answer.status} for a recording`);
                 const buffer = await context.decodeAudioData(await answer.arrayBuffer());
                 return { midi, buffer, loop: seamless(buffer) };
             })).then(list => { this.recordings = list.sort((a, b) => a.midi - b.midi); }).catch(error => { this.loading = null; throw error; });

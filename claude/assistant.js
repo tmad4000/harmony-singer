@@ -3,7 +3,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     'use strict';
     const $ = id => document.getElementById(id), h = window.harmonySinger, { HarmonyControl, connect } = window.HarmonyControlLayer;
     const query = new URLSearchParams(location.search);
-    if (query.get('singers')) h.singers = await window.HarmonySingers.loadSingers(query.get('singers')).catch(error => { console.warn('No singers:', error.message); return {}; });
+    const wanted = query.get('singers'), offer = () => { for (const [name, { label }] of Object.entries(h.singers)) $('singerPick').add(new Option(label, name)); $('singerRow').hidden = !Object.keys(h.singers).length; };
+    const fetchSingers = async (tries = 6) => { try { h.singers = await window.HarmonySingers.loadSingers(wanted); offer(); } catch (error) { console.warn('No singers:', error.message); if (tries > 1) setTimeout(fetchSingers, 10_000, tries - 1); } };
+    if (wanted) await fetchSingers();
     const control = new HarmonyControl(h), chips = [...document.querySelectorAll('.chips button')];
     const theme = query.get('theme');
     if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
@@ -31,8 +33,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     $('sing').onclick = () => { if (busy()) { control.stop('user'); render(); } else { control.ask(said()); problem = ''; render(); } };
     $('keyPick').onchange = e => ask('set', { key: e.target.value });
     $('scalePick').onchange = e => ask('set', { scale: e.target.value });
-    for (const [name, { label }] of Object.entries(h.singers)) $('singerPick').add(new Option(label, name));
-    $('singerRow').hidden = !Object.keys(h.singers).length;
     $('singerPick').onchange = e => ask('set', { singer: e.target.value });
     chips.forEach(c => { c.onclick = () => ask('set', { mode: c.dataset.mode, ...(c.dataset.position ? { position: c.dataset.position } : {}) }); });
 

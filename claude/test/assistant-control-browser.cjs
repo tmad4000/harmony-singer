@@ -318,6 +318,17 @@ const tests = {
             assert.equal(await other.frame.locator('#singerRow').isVisible(), false, list); assert.equal((await other.page.evaluate(() => ask('start', { singer: 'alex' }))).error, 'unknown_singer');
         }
     },
+    async 'slow recordings are refused in time and never take over later; a list that failed is asked for again'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/late.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        assert.equal((await ask('start', { key: 'D', singer: 'alex' })).error, 'unknown_singer');
+        VOICES['/voices/late.json'] = VOICES['/voices/singers.json'];
+        await frame.waitForFunction(() => harmonySinger.singers.alex, null, { timeout: 15000 }); assert.equal(await frame.locator('#singerRow').isVisible(), true);
+        await ask('start', { key: 'D' });
+        await frame.evaluate(() => { const get = fetch; window.slow = 12000; window.fetch = (u, o) => Promise.race([new Promise(r => setTimeout(r, slow)).then(() => get(u)), new Promise((_, no) => o?.signal?.addEventListener('abort', () => no(o.signal.reason)))]); });
+        const began = Date.now(), late = await ask('set', { singer: 'alex' }); assert.equal(late.error, 'singer_unavailable'); assert.ok(Date.now() - began < 11500);
+        assert.equal((await ask('set', { mode: 'fifths' })).ok, true); await wait(3000); assert.equal((await ask('get_state')).state.singer, 'you');
+        await frame.evaluate(() => { slow = 0; }); assert.equal((await ask('set', { singer: 'alex' })).state.singer, 'alex');
+    },
     async 'Stop while a singer is still downloading opens no microphone afterwards'({ open }) {
         const { page, frame } = await open('singers=/voices/singers.json');
         await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
