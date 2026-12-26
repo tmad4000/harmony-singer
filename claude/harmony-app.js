@@ -365,7 +365,7 @@ class HarmonySinger {
     constructor() {
         this.params = new URLSearchParams(window.location.search);
         // An assistant's page starts only when it is told to, and never records. Its address cannot change that.
-        if (document.documentElement.dataset.page === 'assistant') for (const name of ['autostart', 'record', 'aecUrl']) this.params.delete(name);
+        if (document.documentElement.dataset.page === 'assistant') for (const name of [...this.params.keys()]) if (!['input', 'freq', 'voice', 'wave'].includes(name)) this.params.delete(name);
 
         // Audio nodes
         this.mic = null;            // Tone.Gain: the guarded input every voice and the monitor read from

@@ -11,7 +11,8 @@ Serve this directory from the **same origin** as the assistant and embed the pag
 
 A page can only be driven by the page that embeds it, from the same origin. Everything else is ignored.
 
-On the way in, `?autostart`, `?record` and `?aecUrl` are ignored: this page starts only when it is told to.
+Its address can choose the theme and, for tests, a made-up tone instead of the microphone. Everything else in it is ignored:
+this page starts only when it is told to, and plays only the harmony.
 
 ## Messages
 

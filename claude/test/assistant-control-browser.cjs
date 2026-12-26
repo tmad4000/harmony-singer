@@ -184,12 +184,31 @@ const tests = {
         assert.equal((await page.evaluate(() => ask('start', { key: 'C', output: 'headphones' }))).ok, true);
         await frame.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange'))); await wait(200);
         assert.deepEqual(await page.evaluate(() => got.at(-1).reason), 'confirm_headphones');
+        // The same while it is stopped: what they said does not outlive the change.
+        assert.equal((await page.evaluate(() => ask('start', { key: 'C', output: 'headphones' }))).ok, true); await page.evaluate(() => ask('stop'));
+        await frame.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange'))); await wait(200);
+        const later = await page.evaluate(() => ask('start', { key: 'C' }));
+        assert.deepEqual([later.ok, later.error, later.state.running], [false, 'confirm_headphones', false]);
     },
     async 'the address cannot start the microphone'({ open }) {
         const { page, frame } = await open('autostart=1&record=1');
         await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
         const alone = await page.context().newPage(); await alone.goto(ORIGIN + '/assistant.html?autostart=1'); await wait(1500);
         for (const f of [frame, alone]) assert.deepEqual(await f.evaluate(() => [harmonySinger.isRunning, !!harmonySinger.starting]), [false, false]);
+    },
+    async 'the address cannot add a backing, choose an engine or name another server'({ open, requests }) {
+        const { page, frame } = await open('input=tone&freq=220&backing=piano&backingStyle=x&engine=grain&echo=none&room=1&speaker=1&howl=1&record=1&aecUrl=https%3A%2F%2Fother.test%2Fa.js&log=1');
+        assert.deepEqual(await frame.evaluate(() => [...harmonySinger.params.keys()].sort()), ['freq', 'input']);
+        assert.equal((await page.evaluate(() => ask('start', { key: 'C' }))).ok, true); await wait(1500);
+        assert.deepEqual(requests.filter(u => !u.startsWith(ORIGIN) && !/^(data|blob):/.test(u)), []);
+    },
+    async 'a microphone lost while starting is not a start'({ open }) {
+        const { page, frame } = await open('');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        await frame.evaluate(() => { const real = harmonySinger.start.bind(harmonySinger); harmonySinger.start = async () => { await real(); harmonySinger.start = real; harmonySinger.mediaStream.getAudioTracks()[0].stop(); }; });
+        const lost = await page.evaluate(() => ask('start', { key: 'C' }));
+        assert.deepEqual([lost.ok, lost.error, lost.state.running], [false, 'failed', false]);
+        assert.equal((await page.evaluate(() => ask('start', { key: 'C' }))).ok, true, 'and the next start works');
     },
     async 'an accepted request is settled: no later timeout, and the button tells the truth'({ open }) {
         const { page, frame } = await open('');

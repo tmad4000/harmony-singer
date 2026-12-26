@@ -34,7 +34,7 @@
         /** Trust belongs to one output. Without names, any change of devices could be a change of output. */
         outputChanged(label) {
             this.output = label;
-            if (label !== this.trusted || (this.active && label === NO_NAME)) this.trusted = null;
+            if (label !== this.trusted || label === NO_NAME) this.trusted = null;
             if (this.active && this.outputProblem()) this.stop(this.outputProblem());
         }
 
@@ -120,13 +120,14 @@
             if (settings.output && hidden) this.trusted = this.output;
             const problem = this.outputProblem();
             if (problem) { h.stop(); throw fail(problem); }
+            const track = h.mediaStream?.getAudioTracks()[0];
+            if (track?.readyState === 'ended') { h.stop(); throw fail('failed'); }      // lost while starting: 'ended' has been and gone
             this.active = true;
             // After a pause for one spoken command the song is the same, so its key need not be found again.
             if (settings.resume && h.keyRoot === 'auto' && this.lastKey) {
                 h.pitchClassHist = this.lastKey.heard; h.detectedKey = this.lastKey.key; h.updateGains(); h.updateKeyStatus();   // with the notes behind it, or one long note would change it
             }
             this.lastKey = null;
-            const track = h.mediaStream?.getAudioTracks()[0];
             track?.addEventListener('ended', () => { if (h.mediaStream?.getAudioTracks()[0] === track) this.stop('interrupted'); });
             return this.state();
         }
