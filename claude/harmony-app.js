@@ -16,7 +16,7 @@
  *
  * Agent-testable: ?input=tone&freq=220&autostart=1 replaces the microphone with a synthetic
  * sawtooth; ?howl=3000 adds a rising pure tone to provoke the feedback guard; then call
- * window.harmonySinger.measureVoices() / measureGuard(hz) / getLog(). See test/verify_harmony.py.
+ * window.harmonySinger.measureVoices() / measureGuard(hz) / getLog() (empty while Recording is off; harmonySinger.log is not). See test/verify_harmony.py.
  * ?room=1 (&roomGain=&roomDelayMs=&roomRt60=&roomDrive=) feeds the speaker signal back into the
  * test input through a simulated room, &voice=1 makes the test singer vowel-like with vibrato;
  * measureLoop() / setTestLevel() / setRoom() drive it. See test/speaker_loop.py.
@@ -103,6 +103,83 @@ const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 function midiToName(midi) {
     const m = Math.round(midi);
     return NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+}
+
+const LETTER_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+/**
+ * Canonical key root ('auto' or one of NOTE_NAMES) for any usual spelling: 'Eb', 'E\u266D', 'e flat', 'D#',
+ * 'd sharp', 'Cb'. Returns null for anything else, so callers can refuse it instead of playing in C.
+ */
+function normalizeKeyRoot(value) {
+    if (typeof value !== 'string') return null;
+    const text = value.trim();
+    if (/^auto$/i.test(text)) return 'auto';
+    const m = /^([a-g])[\s-]*(#|\u266F|sharp|b|\u266D|flat|\u266E|natural)?$/i.exec(text);
+    if (!m) return null;
+    const accidental = (m[2] || '').toLowerCase();
+    const shift = ['#', '\u266F', 'sharp'].includes(accidental) ? 1 : ['b', '\u266D', 'flat'].includes(accidental) ? -1 : 0;
+    return NOTE_NAMES[(LETTER_PC[m[1].toUpperCase()] + shift + 12) % 12];
+}
+
+// How musicians usually write each key, by pitch class: E flat major, but C sharp minor.
+const MAJOR_KEY_NAMES = ['C', 'D\u266D', 'D', 'E\u266D', 'E', 'F', 'F\u266F', 'G', 'A\u266D', 'A', 'B\u266D', 'B'];
+const MINOR_KEY_NAMES = ['C', 'C\u266F', 'D', 'E\u266D', 'E', 'F', 'F\u266F', 'G', 'G\u266F', 'A', 'B\u266D', 'B'];
+function keyDisplayName(root, type) {
+    return `${(type === 'minor' ? MINOR_KEY_NAMES : MAJOR_KEY_NAMES)[root]} ${type}`;
+}
+
+/**
+ * Turns a stream of pitch readings, one per frame and not smoothed, into the sung note.
+ * - The usual way: a short average leaves the current note by more than `hold` semitones and has caught up with the voice.
+ *   A jump restarts the average, so it never passes through notes nobody sang. During vibrato the hold is wider.
+ * - Off pitch: over about one cycle of vibrato (`cycleFrames`), both the mean and the half-way point between the extremes
+ *   lie past `lean`. Then the singer is on the next note, a little off. A window that moves far and does not come back is a
+ *   leap or a slide, and its middle would be a note nobody sang.
+ */
+class NoteTracker {
+    constructor({ hold = 0.65, vibratoHold = 0.75, jump = 1.2, settled = 0.4, cycleFrames = 8, lean = 0.57, gapFrames = 8 } = {}) {
+        Object.assign(this, { hold, vibratoHold, jump, settled, cycleFrames, lean, gapFrames });
+        this.reset();
+    }
+    reset() { this.note = null; this.silent = 0; this.startOver(); this.forget(); }
+    /** The next note is judged on its own, not against the last one. */
+    startOver() { this.fresh = true; this.average = null; this.jumps = 0; this.recent = []; }
+    forget() { this.cycle = []; this.candidate = null; this.heard = 0; }
+    /** No voice this frame. */
+    rest() {
+        if (++this.silent >= 3) this.forget();          // the reader often drops a frame or two: that is not a new note
+        if (this.silent >= this.gapFrames) this.startOver();
+    }
+    arrive(note) { this.note = note; this.fresh = false; this.forget(); return note; }
+    /** How far a full cycle of readings swings, and whether it comes back, as vibrato does and a step does not. */
+    swing(readings) {
+        if (readings.length < this.cycleFrames) return null;
+        const low = Math.min(...readings), high = Math.max(...readings), half = (low + high) / 2;
+        return { half, width: high - low, returns: readings.filter((m, i) => i && (m > half) !== (readings[i - 1] > half)).length >= 2 };
+    }
+    /** The middle of the last full cycle on this note, or null. Of two estimates, the one nearer the current note. */
+    middle() {
+        const s = this.swing(this.cycle);
+        if (!s || s.width > (s.returns ? 2.6 : 1.2)) return null;
+        const half = s.half, mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length;
+        if (this.note === null || this.fresh) return (mean + half) / 2;
+        return Math.abs(mean - this.note) < Math.abs(half - this.note) ? mean : half;
+    }
+    /** @param {number} midi fractional MIDI pitch. @returns {number|null} the current note. */
+    update(midi) {
+        this.silent = 0;
+        for (const list of [this.cycle, this.recent]) { list.push(midi); if (list.length > this.cycleFrames) list.shift(); }
+        if (this.average === null) this.average = midi;
+        else if (Math.abs(midi - this.average) <= this.jump) { this.jumps = 0; this.average = (this.average + midi) / 2; }
+        else if (++this.jumps >= 2) { this.jumps = 0; this.average = midi; }       // one stray reading is not a leap
+        const known = this.note !== null && !this.fresh, middle = this.middle(), around = this.swing(this.recent);
+        if (middle !== null && (!known || Math.abs(middle - this.note) > this.lean)) return this.arrive(Math.round(middle));
+        const near = Math.round(this.average);
+        if (known && (near === this.note || Math.abs(this.average - this.note) < (around?.returns && around.width > 0.4 ? this.vibratoHold : this.hold) || Math.abs(midi - this.average) > this.settled)) { this.candidate = null; return this.note; }
+        if (near !== this.candidate) { this.candidate = near; this.heard = 0; }
+        return ++this.heard >= 2 ? this.arrive(near) : this.note;
+    }
 }
 
 function freqToMidi(freq) {
@@ -316,9 +393,18 @@ class HarmonySinger {
         this.engine = requested === 'granular' ? 'granular'
             : requested === 'stretch' ? 'stretch'
             : (stretchAvailable ? 'stretch' : 'granular');
-        this.currentMode = this.params.get('mode') || 'thirds';
-        this.currentScale = this.params.get('scale') || 'major';
-        this.keyRoot = this.params.get('key') || 'auto';
+        // A setting from the address bar is used only if it is one we know. Ignored ones are logged below.
+        this.ignoredParams = [];
+        const setting = (name, fallback, accept) => {
+            const raw = this.params.get(name);
+            if (!raw) return fallback;
+            const value = accept(raw);
+            if (value === null) { this.ignoredParams.push({ name, value: raw.slice(0, 40), using: fallback }); return fallback; }
+            return value;
+        };
+        this.currentMode = setting('mode', 'thirds', v => Object.hasOwn(DEGREE_MODES, v) ? v : null);
+        this.currentScale = setting('scale', 'major', v => Object.hasOwn(SCALES, v) ? v : null);
+        this.keyRoot = setting('key', 'auto', normalizeKeyRoot);
         this.detectedKey = null;
         this.harmonyVolume = 0.7;
         this.dryVolume = 0.8;
@@ -376,8 +462,9 @@ class HarmonySinger {
         this.lastPitch = null;
         this.smoothedPitch = null;
         this.stableMidi = null;
-        this.candidateMidi = null;
-        this.candidateFrames = 0;
+        this.noteTracker = new NoteTracker();
+        this.trackingErrors = [];   // when recent control frames failed
+        this.voiceBuild = 0;        // newest voice build; an older one that finishes late is discarded
         this.pitchClassHist = new Float32Array(12);
         this.lastKeyScan = 0;
         this.jumpFrames = 0;
@@ -413,6 +500,7 @@ class HarmonySinger {
 
         this.noteStrings = NOTE_NAMES;
         this.initUI();
+        this.ignoredParams.forEach(entry => this.logEvent('ignored-setting', entry));
         document.addEventListener('visibilitychange',()=>this.logEvent('visibility',{hidden:document.hidden}));
 
         if (this.params.get('autostart') === '1') {
@@ -653,6 +741,7 @@ class HarmonySinger {
     }
 
     setPosition(position) {
+        if (!['above', 'below', 'both'].includes(position)) return false;
         this.harmonyPosition = position;
         document.querySelectorAll('.position-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.position === position);
@@ -660,19 +749,36 @@ class HarmonySinger {
         });
         this.updateGains();
         this.logEvent('position', { position });
+        return true;
     }
 
-    setKey(root) {
+    /** Accepts any usual spelling. An unknown key is refused (false) and the current key stays. */
+    setKey(value) {
+        const root = normalizeKeyRoot(value);
+        if (root === null) {
+            this.logEvent('ignored-setting', { name: 'key', value: String(value).slice(0, 40), using: this.keyRoot });
+            return false;
+        }
+        // "Follow my key" starts listening afresh rather than resuming an old guess.
+        if (root === 'auto') this.resetKeyDetection();
         this.keyRoot = root;
         const keySelect = document.getElementById('keyRoot');
         if (keySelect && keySelect.value !== root) keySelect.value = root;
         this.stableMidi = null;
         this.updateKeyStatus();
         this.logEvent('key', { root });
+        return true;
+    }
+
+    /** Forget what the auto key has heard, e.g. because the next song may be in another key. */
+    resetKeyDetection() {
+        this.detectedKey = null;
+        this.pitchClassHist = new Float32Array(12);
+        this.lastKeyScan = 0;
     }
 
     setScale(scale) {
-        if (!SCALES[scale]) return;
+        if (!Object.hasOwn(SCALES, scale)) return false;
         this.currentScale = scale;
         document.querySelectorAll('.scale-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.scale === scale);
@@ -681,6 +787,7 @@ class HarmonySinger {
         this.stableMidi = null;
         this.updateKeyStatus();
         this.logEvent('scale', { scale });
+        return true;
     }
 
     setEngine(engine) {
@@ -919,7 +1026,7 @@ class HarmonySinger {
     }
 
     setMode(mode, opts = {}) {
-        if (!DEGREE_MODES[mode]) return;
+        if (!Object.hasOwn(DEGREE_MODES, mode)) return false;
         this.currentMode = mode;
         document.querySelectorAll('.mode-btn:not(.scale-btn):not(.position-btn)').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -939,9 +1046,8 @@ class HarmonySinger {
         const posGroup = document.getElementById('positionGroup');
         if (posGroup) posGroup.classList.toggle('dimmed', FOUR_VOICE_MODES.includes(mode));
         if (!opts.silent) this.logEvent('mode', { mode });
-        if (this.isRunning && !opts.silent) {
-            this.rebuildVoices();
-        }
+        if (this.isRunning && !opts.silent) this.rebuildVoices();
+        return true;
     }
 
     setupCanvas() {
@@ -1009,10 +1115,10 @@ class HarmonySinger {
             el.textContent = 'Chromatic: fixed parallel intervals';
         } else if (this.keyRoot === 'auto') {
             el.textContent = this.detectedKey
-                ? `Auto key: ${NOTE_NAMES[k.root]} ${k.type} (confidence ${this.detectedKey.score.toFixed(2)})`
+                ? `Auto key: ${keyDisplayName(k.root, k.type)} (confidence ${this.detectedKey.score.toFixed(2)})`
                 : 'Auto key: listening…';
         } else {
-            el.textContent = `Key: ${NOTE_NAMES[k.root]} ${k.type}`;
+            el.textContent = `Key: ${keyDisplayName(k.root, k.type)}`;
         }
     }
 
@@ -1021,7 +1127,7 @@ class HarmonySinger {
     effectiveKey() {
         const type = this.currentScale;
         if (this.keyRoot !== 'auto') {
-            return { root: Math.max(0, NOTE_NAMES.indexOf(this.keyRoot)), type };
+            return { root: NOTE_NAMES.indexOf(this.keyRoot), type };   // always canonical: see setKey
         }
         if (this.detectedKey) return { root: this.detectedKey.root, type };
         return { root: 0, type };
@@ -1481,6 +1587,8 @@ class HarmonySinger {
             if(useCanceller&&cached){this.checkResult={...cached,cached:true};this.aecNode.port.postMessage({type:'config',delaySamples:Math.max(0,Math.round((cached.delayMs-2)*ctx.sampleRate/1000))});this.loopControl?.setCoupling(Math.pow(10,cached.couplingDb/10));}
             this.updateUI();
             this.startPitchDetection();
+            if (!this.voicesMatchMode()) await this.rebuildVoices();   // the mode changed while starting
+            checkCurrent();
             this.drawWaveform();
             if (this.calibrating) {await this.runSpeakerCheck();checkCurrent();if(this.checkResult?.ok&&this.checkResult.confident)this.speakerChecks.set(checkKey,{...this.checkResult});}
             const hint=document.getElementById('protectionHint');
@@ -1681,63 +1789,76 @@ class HarmonySinger {
         return FOUR_VOICE_MODES.includes(this.currentMode) ? SATB : ['lower', 'upper'];
     }
 
+    /** True when the voices in the graph are the ones the current mode needs. */
+    voicesMatchMode() {
+        const have = Object.keys(this.pitchShifters), want = this.voiceNames();
+        return have.length === want.length && want.every(v => have.includes(v));
+    }
+
+    /**
+     * Build the voices the current mode needs, then swap them in together. The newest request wins: a build
+     * that is overtaken by a later mode change or a stop throws its voices away and touches nothing.
+     * @returns {Promise<boolean>} false when it was overtaken.
+     */
     async createPitchShifters(checkCurrent = () => {}) {
-        this.disposeVoices();
-        const voices = this.voiceNames();
-        for (const voice of voices) {
-            const gain = new Tone.Gain(0);
-            const tap = this.audioContext.createAnalyser();
-            tap.fftSize = 4096;
-            let shifter;
-            try {
-            if (this.engine === 'stretch') {
-                if (typeof SignalsmithStretch !== 'function') {
-                    throw new Error('Signalsmith Stretch engine not loaded (vendor/SignalsmithStretch.js)');
+        const build = ++this.voiceBuild, mic = this.mic, ctx = this.audioContext, built = {};
+        const discard = () => { this.disposeVoiceNodes(Object.values(built)); };
+        try {
+            for (const voice of this.voiceNames()) {
+                const node = built[voice] = { shifter: null, gain: new Tone.Gain(0), tap: ctx.createAnalyser() };
+                node.tap.fftSize = 4096;
+                if (this.engine === 'stretch') {
+                    if (typeof SignalsmithStretch !== 'function') {
+                        throw new Error('Signalsmith Stretch engine not loaded (vendor/SignalsmithStretch.js)');
+                    }
+                    // Pass the Tone.js Context so the worklet lives in the same (standardized) graph.
+                    node.shifter = await SignalsmithStretch(Tone.getContext(), {
+                        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]
+                    });
+                    checkCurrent();
+                    if (build !== this.voiceBuild) { discard(); return false; }
+                    const blockMs = parseFloat(this.params.get('blockMs') || '60');
+                    if (node.shifter.configure) node.shifter.configure({ blockMs, intervalMs: blockMs / 4 });
+                    node.shifter.schedule({ semitones: 0, formantCompensation: true, formantBaseHz: 0 });
+                    node.shifter.start();
+                } else {
+                    node.shifter = new Tone.PitchShift({ pitch: 0, windowSize: 0.1, delayTime: 0, feedback: 0 });
                 }
-                // Pass the Tone.js Context so the worklet lives in the same (standardized) graph.
-                shifter = await SignalsmithStretch(Tone.getContext(), {
-                    numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]
-                });
-                checkCurrent();
-                const blockMs = parseFloat(this.params.get('blockMs') || '60');
-                if (shifter.configure) shifter.configure({ blockMs, intervalMs: blockMs / 4 });
-                shifter.schedule({ semitones: 0, formantCompensation: true, formantBaseHz: 0 });
-                shifter.start();
-                this.mic.connect(shifter);
+            }
+            this.disposeVoices();
+            for (const [voice, { shifter, gain, tap }] of Object.entries(built)) {
+                mic.connect(shifter);
                 shifter.connect(tap);
                 Tone.connect(shifter, gain);
-            } else {
-                shifter = new Tone.PitchShift({ pitch: 0, windowSize: 0.1, delayTime: 0, feedback: 0 });
-                this.mic.connect(shifter);
-                shifter.connect(tap);
-                shifter.connect(gain);
+                gain.connect(this.gateGain);
+                this.pitchShifters[voice] = shifter;
+                this.gains[voice] = gain;
+                this.voiceAnalysers[voice] = tap;
+                this.voiceShifts[voice] = 0;
             }
-            gain.connect(this.gateGain);
-            this.pitchShifters[voice] = shifter;
-            this.gains[voice] = gain;
-            this.voiceAnalysers[voice] = tap;
-            this.voiceShifts[voice] = 0;
-            } catch (error) {
-                try { shifter?.stop?.(); } catch (_) {}
-                try { shifter?.disconnect?.(); } catch (_) {}
-                try { shifter?.dispose?.(); } catch (_) {}
-                try { gain.dispose(); } catch (_) {}
-                try { tap.disconnect(); } catch (_) {}
-                throw error;
-            }
+        } catch (error) {
+            discard();
+            if (build !== this.voiceBuild) return false;    // nobody is waiting for these voices any more
+            throw error;
         }
         this.stableMidi = null;
         this.updateGains();
+        return true;
+    }
+
+    disposeVoiceNodes(nodes) {
+        for (const { shifter, gain, tap } of nodes) {
+            try { shifter?.stop?.(); } catch (e) { /* ignore */ }
+            try { shifter?.disconnect?.(); } catch (e) { /* ignore */ }
+            try { shifter?.dispose?.(); } catch (e) { /* ignore */ }
+            try { gain?.dispose(); } catch (e) { /* ignore */ }
+            try { tap?.disconnect(); } catch (e) { /* ignore */ }
+        }
     }
 
     disposeVoices() {
-        Object.values(this.pitchShifters).forEach(ps => {
-            try { if (ps.stop) ps.stop(); } catch (e) { /* ignore */ }
-            try { ps.disconnect(); } catch (e) { /* ignore */ }
-            try { if (ps.dispose) ps.dispose(); } catch (e) { /* ignore */ }
-        });
-        Object.values(this.gains).forEach(g => { try { g.dispose(); } catch (e) { /* ignore */ } });
-        Object.values(this.voiceAnalysers).forEach(a => { try { a.disconnect(); } catch (e) { /* ignore */ } });
+        this.disposeVoiceNodes(Object.keys(this.pitchShifters).map(v => (
+            { shifter: this.pitchShifters[v], gain: this.gains[v], tap: this.voiceAnalysers[v] })));
         this.pitchShifters = {};
         this.gains = {};
         this.voiceAnalysers = {};
@@ -1745,8 +1866,25 @@ class HarmonySinger {
         this.voiceTargets = {};
     }
 
+    /** Make the sounding voices match the current mode. Resolves true once they do. */
     async rebuildVoices() {
-        await this.createPitchShifters();
+        if (this.voicesMatchMode()) {
+            this.voiceBuild++;          // an older build may still be on its way: do not let it land
+            this.stableMidi = null;     // same voices, new intervals: re-target on the next frame
+            this.updateGains();
+            return true;
+        }
+        this.updateGains();             // silence the outgoing voices while the new ones load
+        try {
+            return await this.createPitchShifters();
+        } catch (error) {
+            // Never carry on "running" with voices that are not the ones on screen.
+            this.logEvent('error', { message: String(error?.message), name: error?.name, during: 'mode-change' });
+            this.lastError = error;
+            this.stop();
+            this.setStatus('Could not change the harmony. Press Start singing to try again.', 'error');
+            return false;
+        }
     }
 
     updateGains() {
@@ -1756,6 +1894,7 @@ class HarmonySinger {
         // only held back when the measured loop needs it (speakerTrim, applied on trimGain).
         const cap = (this.speakerMode && (!this.usingCanceller() || this.extraProtection)) ? 0.7 : 1;
         const duck = (!this.debugContinuous && this.speakerMode && performance.now() < this.duckUntil) ? 0.5 : 1;
+        const wanted = this.voiceNames();
         const voiceOn = (this.backing === 'voice' || this.backing === 'voice+piano') ? 1 : 0;
         if (this.instGain) this.instGain.gain.value = this.instrumentKind() ? this.harmonyVolume * 0.9 * (this.speakerMode ? 0.85 : 1) : 0;
         Object.keys(this.gains).forEach(key => {
@@ -1768,6 +1907,7 @@ class HarmonySinger {
                 if (this.harmonyPosition === 'below' && key === 'upper') play = false;
                 level = play ? this.harmonyVolume * 0.6 : 0;
             }
+            if (!wanted.includes(key)) level = 0;   // left over from the previous mode, about to be replaced
             this.gains[key].gain.value = level * cap * duck * voiceOn;
         });
     }
@@ -1842,6 +1982,8 @@ class HarmonySinger {
         window.harmonyDebug?.stop();
         if(!preserveInput && !this.internalRestart) window.harmonyDebug && (window.harmonyDebug.skip=false);
         clearTimeout(this.pitchTimer);
+        this.voiceBuild = (this.voiceBuild || 0) + 1;   // discard voices still being built
+        if (!preserveInput) this.resetKeyDetection();   // the next song may be in another key
         if (this.isRecording()) this.stopRecording();
         this.isRunning = false;
         if (this.debugContinuous) this.logEvent('debug-continuous', { on: false, reason: 'stop' });
@@ -1893,6 +2035,7 @@ class HarmonySinger {
         this.mic = null; this.gateGain = null; this.trimGain = null; this.lpFilter = null; this.chorus = null; this.reverb = null;
         this.masterGain = null; this.limiter = null; this.dryGain = null; this.analyser = null; this.instGain = null;
         this.smoothedPitch = null;
+        this.noteTracker?.reset();
         this.playedPitchTail = [];
         this.stableMidi = null;
         this.guardCandidates = [];
@@ -1905,8 +2048,31 @@ class HarmonySinger {
     startPitchDetection() {
         this.lastDetectAt=0;this.quietVoiceGate=new HarmonyQuietVoice.QuietVoiceGate();
         const buf = new Float32Array(this.pitchAnalyser.fftSize);
+        this.trackingErrors = [];
+        const run = this.pitchRun = {};
+        // Always schedules the next frame, whatever happened in this one. 30 failures in 100 frames stop the app: it
+        // must not say it is listening when it is not. Not counted in a row, because some of the work (the howl guard)
+        // runs only every third frame, and not by the clock, because a slow phone or a background tab has few frames.
         const detect = () => {
-            if (!this.isRunning) return;
+            if (!this.isRunning || run !== this.pitchRun) return;
+            try {
+                frame();
+            } catch (error) {
+                const n = this.frameCounter;
+                this.trackingErrors = this.trackingErrors.filter(f => n - f < 100).concat(n);
+                if (this.trackingErrors.length === 1) {
+                    console.error('Pitch tracking error:', error);
+                    this.logEvent('error', { message: String(error?.message), name: error?.name, during: 'pitch-tracking' });
+                } else if (this.trackingErrors.length >= 30) {
+                    this.lastError = error;
+                    this.stop();
+                    this.setStatus('Harmony stopped because of a problem. Press Start singing to try again.', 'error');
+                }
+            }
+            // A timer, not animation frames: the gate and level control must run in a background tab.
+            if (this.isRunning && run === this.pitchRun) this.pitchTimer = setTimeout(detect, 33);
+        };
+        const frame = () => {
             this.frameCounter++;
             const now = performance.now();
             if (this.lastDetectAt && now - this.lastDetectAt > 150) this.logEvent('control-delay', { ms: Math.round(now-this.lastDetectAt) });
@@ -1971,31 +2137,28 @@ class HarmonySinger {
                     }
                     if (best !== pitch && bestCents < 150) pitch = best;
                 }
+                let sung = pitch;       // the tracker judges what was heard; smoothing is for the display
                 if (this.smoothedPitch !== null && Math.abs(12 * Math.log2(pitch / this.smoothedPitch)) > 7) {
                     // big jump (usually an octave error): believe it only if it persists
                     this.jumpFrames++;
-                    if (this.jumpFrames >= 3) { this.smoothedPitch = pitch; this.jumpFrames = 0; }
+                    if (this.jumpFrames >= 3) { this.smoothedPitch = pitch; this.jumpFrames = 0; } else sung = this.smoothedPitch;
                 } else {
                     this.jumpFrames = 0;
-                    this.smoothedPitch = this.smoothedPitch === null
+                    // Smooth within a note only. Averaging across a step would pass through notes nobody sang.
+                    const step = this.smoothedPitch === null || Math.abs(12 * Math.log2(pitch / this.smoothedPitch)) > 0.8;
+                    this.smoothedPitch = step
                         ? pitch
                         : this.smoothedPitch * this.smoothing + pitch * (1 - this.smoothing);
                 }
-                const midi = Math.round(freqToMidi(this.smoothedPitch));
-                if (midi === this.candidateMidi) {
-                    this.candidateFrames++;
-                } else {
-                    this.candidateMidi = midi;
-                    this.candidateFrames = 1;
-                }
-                if (this.candidateFrames >= 2 && midi !== this.stableMidi) {
-                    this.stableMidi = midi;
+                const midi = this.noteTracker.update(freqToMidi(sung));
+                if (midi !== null && midi !== this.stableMidi) {
                     this.applyHarmonyForMidi(midi);
+                    this.stableMidi = midi;     // only once applied, so a failure is tried again
                 }
-                if (this.keyRoot === 'auto' && this.harmonicVoice) this.accumulateKeyEvidence(midi, now);
-                this.updatePitchDisplay(this.smoothedPitch, midi);
+                if (midi !== null && this.keyRoot === 'auto' && this.harmonicVoice) this.accumulateKeyEvidence(midi, now);
+                if (midi !== null) this.updatePitchDisplay(this.smoothedPitch, midi);
             } else {
-                this.candidateFrames = 0;
+                this.noteTracker.rest();
                 if (this.lastPitch !== null) document.getElementById('currentNote').classList.remove('singing');
             }
 
@@ -2039,9 +2202,6 @@ class HarmonySinger {
                 });
                 if (this.speakerMode) this.updateGuardStatus();
             }
-
-            // keep the gate and level control alive when the tab is in the background (no animation frames there)
-            this.pitchTimer = setTimeout(detect, 33);
         };
         detect();
     }
@@ -2325,7 +2485,7 @@ class HarmonySinger {
     }
 }
 
-window.HarmonyTheory = { harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
+window.HarmonyTheory = { normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
 
 window.addEventListener('DOMContentLoaded', () => {
     window.harmonySinger = new HarmonySinger();

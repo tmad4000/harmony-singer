@@ -1,10 +1,11 @@
 # Harmony Singer — Dashboard
 
-Last updated: 2026-10-28
+Last updated: 2026-12-25
 
 ## Pinned
 - Current app: `claude/index.html` (serve repo root: `python3 -m http.server 8080` → http://localhost:8080/claude/)
 - Self-test (no mic): `python3 claude/test/verify_harmony.py` (pipx `playwright` 1.57, Chromium)
+- Browser suites: `cd claude/test && npm ci && npm test` (serves the page itself; blocks all outside hosts)
 - Test-mode URL params: `?input=tone&freq=220&autostart=1&key=C&scale=major&mode=thirds&engine=stretch|granular&blockMs=60`
 - Intent: `PROMPT.md` (2025-12-08) — "sing a harmony with you ... just like a human backup singer and/or a choir"
 - Research + status: `REQUIREMENTS.md`
@@ -12,7 +13,10 @@ Last updated: 2026-10-28
 - Beads: tmpworkspace `AIB-dg0`
 - Earlier lineage (all fixed-interval, superseded): `~/code/VocalHarmony` (Jan 2025 Replit), `~/code/harmonizerSonnet37`, `~/code/AudioHarmonySync2`, `~/code/HarmonyBot3` (Feb 2025), `~/code/Replit/projects/VocalHarmony-1` tarball (Sept 2025 React/Replit, published URL now 404)
 
-## Current session (2026-10-28)
+## Current session (2026-12-25)
+- Control safety, opt-in recording and repaired test suites: see the unreleased entry in `claude/RELEASE.md`.
+
+## Previous session (2026-10-28)
 - Fixed "harmony blinks in and out on a sustained note": octave-robust YIN + continuity, gate opens on any voiced non-pure-tone input with 600 ms hold, HP 70 Hz, guard never notches recent voice harmonics. New rigs: `test/aec_doubletalk_fake_mic.py` (fake-mic WAV, AEC on), `test/sustained_tone_realistic.py` (real speakers). Verified stable; Chrome AEC does not suppress the singer because of our output.
 - Backing option: piano / pad / voice+piano playing harmony voices or in-key chords (`chordForNote`), instrument note on/off follows voice presence. Headless suite extended.
 - Speaker-safe mode shipped: AEC (AGC off after measuring 12 dB → 59 dB cancellation), dry mute, harmony gate, HP/LP, limiter, automatic feedback-guard notch bank. Headphone/Speakers toggle restarts the audio graph.
@@ -33,6 +37,7 @@ Last updated: 2026-10-28
 - **Auto key vs manual key as the default?** Auto needs ~1 s of singing before it commits; manual is instant. Default is Auto.
 
 ## Open threads
+- **Unison on loud speakers can self-oscillate** after the singer stops: about half of runs in `near-end-room-browser.cjs`, old and new engine alike. Use headphones until fixed.
 - Jacob's own blinking session was not logged (no Save-debug-log click). If it recurs on the new build: Record + Save debug log, files land in ~/Downloads as harmony-*.webm / harmony-log-*.json.
 - Not yet listened to by a human (pitch and cancellation verified programmatically only).
 - Speaker mode still relies on browser echo cancellation; `claude/SPEEX_AEC_PLAN.md` is the WASM AEC plan if feedback is still a problem.

@@ -1,3 +1,20 @@
+## Unreleased: control safety and opt-in recording
+
+Give this a version (`version.json`, `app-features.js`, the page's `harmony-version`) when it is released.
+
+**Recording is off until someone turns it on.** It used to be on for a new visitor, which sent microphone audio to Ideaflow by default. A saved choice, either way, is kept.
+
+**Harmony no longer plays notes nobody asked for.**
+- Changing the harmony while singing builds the new voices first and swaps them in together. Quick changes no longer leave voices from two modes sounding, and the newest choice wins.
+- Vibrato near the boundary between two notes no longer makes the harmony flap, and moving between notes no longer passes through a wrong one.
+- Keys can be spelled the usual ways (`Eb`, `E flat`, `D#`). An unknown key, scale or mode is refused and logged instead of playing in C. `setKey`, `setScale`, `setMode` and `setPosition` return `true` or `false`.
+- "Auto key" starts listening afresh when it is chosen and after Stop, so the last song's key does not carry over.
+- An error in one pitch reading no longer ends pitch tracking while the page still says it is listening. If errors persist for about a second, Harmony stops and says so.
+
+**Tests run on any machine:** `cd claude/test && npm ci && npm test`. The suites were updated for today's page, and none of them can reach a real server any more. New: `control-safety-browser.cjs`.
+
+Known, not new: unison through loud speakers can keep feeding itself after the singer stops (`near-end-room-browser.cjs`, about half of runs, the same before and after this change). Headphones avoid it.
+
 ## 2026-11-16-session-fence-1
 
 An older open tab can no longer revive a locally lost payload or complete a new byte-backed session before its chunks. The entire session now carries a format fence, including JSON metadata. Lost payload tasks leave the runnable queue; their bounded loss summary remains with the session, with delivery unconfirmed. No empty replacement chunks are sent.

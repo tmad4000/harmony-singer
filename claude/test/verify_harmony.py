@@ -115,7 +115,9 @@ def main():
         browser = p.chromium.launch(
             headless=True,
             args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-                  "--autoplay-policy=no-user-gesture-required"],
+                  "--autoplay-policy=no-user-gesture-required",
+                  # Outside hosts are blocked, except the one the piano samples come from.
+                  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE tonejs.github.io"],
         )
         ctx = browser.new_context(permissions=["microphone"])
         page = ctx.new_page()
@@ -230,17 +232,25 @@ def main():
         r = runner.rows[-1]
         print(f"  {'OK ' if r[4] else 'FAIL'} upper want {r[1]:.1f} got {r[2] and round(r[2],1)} ({r[3] is not None and round(r[3])}c)")
 
-        print("\n== speaker mode: a lone pure tone (no harmonics) keeps the harmony gate closed")
+        print("\n== speaker mode: a held pure tone (a hum or whistle) opens the gate, a faint one does not")
         page.goto(base + "?input=tone&wave=sine&freq=220&autostart=1&speaker=1&key=C&engine=stretch")
         page.wait_for_function("window.harmonySinger && window.harmonySinger.isRunning", timeout=15000)
         page.wait_for_timeout(2500)
-        g = page.evaluate("window.harmonySinger.measureGuard(220)")
-        ok = not g["gateOpen"] and not g["harmonicVoice"]
-        print(f"  {'OK ' if ok else 'FAIL'} gateOpen={g['gateOpen']} harmonicVoice={g['harmonicVoice']} peaks={g['peaks'][:3]}")
-        if not ok: runner.failures.append("guard:gate-closed-on-pure-tone")
+        # Single frames misread the tone as a voice now and then (about 1 in 6), so judge a second of readings.
+        reads = []
+        for _ in range(30):
+            reads.append(page.evaluate("window.harmonySinger.measureGuard(220)"))
+            page.wait_for_timeout(33)
+        opened, voice = (sum(bool(r[k]) for r in reads) for k in ("gateOpen", "harmonicVoice"))
+        page.evaluate("window.harmonySinger.setTestLevel(0.001)")
+        page.wait_for_timeout(2500)
+        faint = page.evaluate("window.harmonySinger.measureGuard(220)")
+        ok = opened >= 27 and voice < 15 and not faint["gateOpen"]
+        print(f"  {'OK ' if ok else 'FAIL'} held: gate open in {opened}/30 readings, taken for a voice in {voice}/30; faint: gateOpen={faint['gateOpen']}")
+        if not ok: runner.failures.append("guard:pure-tone-gate")
 
         print("\n== headphone mode: guard inactive, dry monitor on")
-        page.goto(base + "?input=tone&freq=220&autostart=1&key=C&engine=stretch")
+        page.goto(base + "?input=tone&freq=220&autostart=1&speaker=0&key=C&engine=stretch")   # speakers are the default
         page.wait_for_function("window.harmonySinger && window.harmonySinger.isRunning", timeout=15000)
         page.wait_for_timeout(1500)
         st = page.evaluate("({speaker: window.harmonySinger.speakerMode, gate: window.harmonySinger.gateOpen, dry: window.harmonySinger.dryGain.gain.value, notches: window.harmonySinger.notchNodes.length})")

@@ -2,7 +2,7 @@
 // Actual cached client + current client, shared real IDB. All HTTP is intercepted.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'/home/dev/agent-worktrees/paseo-tab-local-splits-20261114/node_modules/playwright');
+const {launchWithRecording,chromePath}=require('./lib/browser.cjs');
 const ROOT=process.env.HARMONY_SOURCE_ROOT||path.resolve(__dirname,'..'),OUT=process.env.HARMONY_TEST_OUTPUT||'/tmp/noos-whole-session-'+process.pid;
 const ORIGIN='https://harmony.jacobcole.net',API='https://globalbr.ai/api/ingest/harmony/v1',DEVICE='0123456789abcdef0123456789abcdef',TOKEN='hdi_'+DEVICE+'.'+'Q'.repeat(43);
 const oldSource=execFileSync('git',['show','8a8767fd9fa0427f48a3a695fa85e80581183d6e:claude/noos-debug-transfer.js'],{cwd:ROOT,encoding:'utf8'});
@@ -16,7 +16,7 @@ function persistentBlobFault(){
  const read=Blob.prototype.arrayBuffer;Blob.prototype.arrayBuffer=function(...args){if(bad.has(this)){window.persistentFailures=(window.persistentFailures||0)+1;return Promise.reject(new DOMException('Generated unavailable persistent backing','NotFoundError'));}return read.apply(this,args);};
 }
 (async()=>{
- fs.mkdirSync(OUT,{recursive:true,mode:0o700});const sourceSha=sha(),results=[],browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:'/opt/google/chrome/chrome'});
+ fs.mkdirSync(OUT,{recursive:true,mode:0o700});const sourceSha=sha(),results=[],browser=await launchWithRecording({headless:true,chromiumSandbox:true,executablePath:chromePath()});
  async function setup(){
   const c=await browser.newContext({serviceWorkers:'block'}),p=await c.newPage(),errors=[],outside=[],calls=[],uploads=new Map();let epoch=0,enrolls=0,actor='modern';
   p.on('pageerror',e=>errors.push(e.message));await c.addInitScript(persistentBlobFault);

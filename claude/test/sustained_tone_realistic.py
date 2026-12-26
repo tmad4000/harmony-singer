@@ -75,7 +75,8 @@ def main():
     total = make_wav(wav)
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=False,
-                                    args=["--autoplay-policy=no-user-gesture-required", "--window-size=900,700"])
+                                    args=["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+                                          "--autoplay-policy=no-user-gesture-required", "--window-size=900,700"])
         ctx = browser.new_context(permissions=["microphone"], viewport={"width": 900, "height": 700})
         page = ctx.new_page()
         url = BASE + "?autostart=1&speaker=1&key=G&scale=major&mode=thirds&engine=stretch" + ("" if ns else "&ns=0")
@@ -84,7 +85,7 @@ def main():
         if control:
             page.evaluate("window.harmonySinger.harmonyVolume = 0; window.harmonySinger.updateGains()")
         page.wait_for_timeout(800)
-        start_ev = page.evaluate("window.harmonySinger.getLog().find(e => e.type === 'start')")
+        start_ev = page.evaluate("window.harmonySinger.log.find(e => e.type === 'start')")
         print("mic settings:", json.dumps((start_ev or {}).get("actual")))
         print(f"playing {total:.1f}s of sustained tone bursts at {F0} Hz via afplay (control={control}, ns={ns})")
         t0 = time.time()
@@ -96,7 +97,7 @@ def main():
             rows.append((time.time() - t0, g["inputRms"], st["pitch"], g["harmonicVoice"], g["gateOpen"], len(g["notches"]), st["present"]))
             time.sleep(0.1)
         proc.wait()
-        log = page.evaluate("window.harmonySinger.getLog()")
+        log = page.evaluate("window.harmonySinger.log")
         browser.close()
 
     print("\n t(s)  rms     pitch   harm  gate  notch present")

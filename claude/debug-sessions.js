@@ -2,7 +2,7 @@
 (() => {
     class DebugSessions {
         constructor(panel) {
-            this.finalizing=new Set();this.captureConsentGeneration=0; this.generation = 0; this.starting = false; this.panel = panel; this.preferenceKey='harmony-debug-v2';this.preferenceVersion=2; this.enabled = true; try { this.enabled = localStorage.getItem(this.preferenceKey) !== 'off'; } catch (_) {}
+            this.finalizing=new Set();this.captureConsentGeneration=0; this.generation = 0; this.starting = false; this.panel = panel; this.preferenceKey='harmony-debug-v2';this.preferenceVersion=2; this.enabled = false; /* Opt-in: singing is recorded and sent only after the person turns it on. */ try { this.enabled = localStorage.getItem(this.preferenceKey) === 'on'; } catch (_) {}
             if(new URLSearchParams(location.search).get('debug')==='0') this.enabled=false;
             this.store=new LocalSessionStore('harmony-debug-v1');
             this.db=this.store.db;

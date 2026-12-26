@@ -2,13 +2,15 @@
 const assert = require('assert/strict');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const vm = require('vm');
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/home/dev/agent-worktrees/paseo-tab-local-splits-20261114/node_modules/playwright');
+const {launchWithRecording,chromePath,writeVoiceWav,isPageview}=require('./lib/browser.cjs');
 const ROOT = path.resolve(__dirname, '..');
 
 function meterAndGateChecks() {
     let now = 1000;
-    const sandbox = { window: { addEventListener() {} }, navigator: {}, performance: { now: () => now }, URLSearchParams, Float32Array, console };
+    const sandbox = { window: { addEventListener() {} }, navigator: {}, performance: { now: () => now }, URLSearchParams, Float32Array, console,
+        Tone: { getDestination: () => ({ mute: false, volume: { value: 0 } }) } };
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'harmony-app.js'), 'utf8') + '\nglobalThis.TestSinger=HarmonySinger;', sandbox);
     const h = Object.create(sandbox.TestSinger.prototype);
@@ -52,10 +54,10 @@ function meterAndGateChecks() {
 
 (async () => {
     meterAndGateChecks();
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: true,
-        executablePath: process.env.CHROME_BIN || '/opt/google/chrome/chrome',
+    const browser = await launchWithRecording({ headless: true, chromiumSandbox: true,
+        executablePath:chromePath(),
         args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
-            '--use-file-for-fake-audio-capture=/home/dev/code/vocal-harmony-next-20261115/regression/continuous-voice.wav'] });
+            '--use-file-for-fake-audio-capture=' + (process.env.SYNTHETIC_MIC_WAV || writeVoiceWav(path.join(os.tmpdir(), `harmony-continuous-${process.pid}.wav`)))] });
     try {
         const cases = [];
         for (const speaker of [0, 1]) {
@@ -71,7 +73,7 @@ function meterAndGateChecks() {
             });
             await context.route('**/*', route => {
                 const u = new URL(route.request().url());
-                if (u.origin !== 'https://harmony.jacobcole.net') { backendAttempts++; return route.abort(); }
+                if (u.origin !== 'https://harmony.jacobcole.net') { if (!isPageview(route.request())) backendAttempts++; return route.abort(); }
                 const name = u.pathname.slice(1) || 'index.html';
                 if (name === 'debug-endpoint.js') return route.fulfill({ contentType: 'application/javascript', body: "window.HARMONY_DEBUG_ENDPOINT='';window.HARMONY_DEBUG_UPLOAD_ENABLED=false;" });
                 const file = path.resolve(ROOT, name);
