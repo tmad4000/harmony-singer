@@ -408,12 +408,13 @@ const tests = {
         await frame.evaluate(() => harmonySinger.params.set('freq', '392')); await ask('start', { position: 'above' }); await wait(2500); assert.equal((await targets()).upper, 71, 'the next song is high: B4, not B5');
         await ask('stop'); await ask('start', { resume: true }); assert.ok(await frame.evaluate(() => harmonySinger.sungNotes.length >= 30), 'after a pause it is the same song');
     },
-    async 'whatever the note, key and arrangement: never your own note, never too far, and above stays above'({ open }) {
+    async 'whatever the note, key and arrangement: never your own note, never too far, above stays above, and no part is lost'({ open }) {
         const { frame } = await open('input=tone&freq=220');
         const bad = await frame.evaluate(() => { const h = harmonySinger, bad = []; h.updateInstrumentNotes = () => {};
             for (const crew of ['sisters', 'brothers', 'mixed', 'kids']) for (const mode of ['thirds', 'fifths', 'sixths', 'octaves', 'choir', 'barbershop', 'gospel', 'close']) for (const position of ['above', 'below', 'both']) for (const scale of ['major', 'minor']) for (const key of [0, 5]) for (const median of [45, 52, 60, 67, 74]) {
                 h.crew = crew; h.crewOctaves = {}; h.currentMode = mode; h.harmonyPosition = position; h.effectiveKey = () => ({ root: key, type: scale }); h.sungNotes = Array(60).fill(median);
                 for (let note = median - 8; note <= median + 8; note++) { h.voiceTargets = {}; h.applyHarmonyForMidi(note);
+                    if (new Set(Object.values(h.voiceTargets)).size !== Object.keys(h.voiceTargets).length) bad.push([crew, mode, scale, key, median, note, 'two on one note'].join(' '));
                     for (const [voice, target] of Object.entries(h.voiceTargets)) { const by = target - note;
                         if (Math.abs(by) > 17 || by === 0 || (position === 'above' && voice === 'upper' && by < 0) || (position === 'below' && voice === 'lower' && by > 0)) bad.push([crew, mode, position, scale, key, median, note, voice, by].join(' ')); } } }
             return bad; });

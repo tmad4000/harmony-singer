@@ -2018,13 +2018,13 @@ class HarmonySinger {
     }
 
     /** Moves a harmony note by whole octaves to where this singer of the crew is comfortable. */
-    crewShift(voice, shift, interval) {
+    crewShift(voice, shift, interval, others = []) {
         const crew = CREWS[this.crew];
         if (!crew || this.sungNotes.length < 30) return shift;      // about a second of singing: too little to know the range
         const sorted = this.sungNotes.slice().sort((a, b) => a - b), two = !FOUR_VOICE_MODES.includes(this.currentMode);
         const side = { above: two && voice === 'upper' && this.harmonyPosition !== 'both', below: two && voice === 'lower' && this.harmonyPosition !== 'both' };
         const octave = this.crewOctaves[voice] = crewOctave(sorted[sorted.length >> 1], interval, crew.range[voice] || crew.range.all, { ...side, last: this.crewOctaves[voice] || 0 });
-        return octaveFits(shift, octave, side) ? shift + octave : shift;        // chosen for the usual distance; this note's own may differ
+        return octaveFits(shift, octave, side) && !others.includes(shift + octave) ? shift + octave : shift;    // chosen for the usual distance; this note's own may differ
     }
 
     setVoiceShift(voice, semitones) {
@@ -2044,15 +2044,11 @@ class HarmonySinger {
         const key = this.effectiveKey();
         const degreeMode = DEGREE_MODES[this.currentMode];
         const semiMode = SEMITONE_MODES[this.currentMode];
-        const shifts = {};
-        for (const voice of this.voiceNames()) {
-            let shift;
-            if (key.type === 'chromatic') {
-                shift = semiMode[voice];
-            } else {
-                shift = harmonyShiftInKey(inputMidi, key.root, SCALES[key.type], degreeMode[voice]);
-            }
-            shift = this.crewShift(voice, shift, semiMode[voice]);
+        const shifts = {}, voices = this.voiceNames();
+        for (const voice of voices) shifts[voice] = key.type === 'chromatic' ? semiMode[voice] : harmonyShiftInKey(inputMidi, key.root, SCALES[key.type], degreeMode[voice]);
+        for (const voice of voices) {
+            // No singer of a crew moves to where another one is or belongs: that would lose a part of the chord.
+            const shift = this.crewShift(voice, shifts[voice], semiMode[voice], voices.filter(v => v !== voice).map(v => shifts[v]));
             this.voiceTargets[voice] = inputMidi + shift;
             this.setVoiceShift(voice, shift);
             shifts[voice] = shift;
