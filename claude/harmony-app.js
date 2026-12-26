@@ -757,6 +757,7 @@ class HarmonySinger {
             btn.setAttribute('aria-pressed', String(btn.dataset.position === position));
         });
         this.updateGains();
+        if (this.isRunning && this.stableMidi !== null && this.voicePresent) this.updateInstrumentNotes(this.stableMidi);   // also for the note being held
         this.logEvent('position', { position });
         return true;
     }

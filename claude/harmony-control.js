@@ -62,10 +62,16 @@
 
         singer() { return Object.hasOwn(this.h.singers, this.h.backing) ? this.h.backing : 'you'; }
 
+        /** A stop ends the wait at once, so whatever is asked next does not queue behind it. */
+        async untilStopped(work) {
+            let cancel; const stopped = new Promise((_, reject) => { cancel = () => reject(fail('stopped')); }); this.cancelled.add(cancel);
+            try { return await Promise.race([work, stopped]); } finally { this.cancelled.delete(cancel); }
+        }
+
         async apply(s, epoch = this.epoch) {
             const h = this.h;
             if (s.singer && s.singer !== this.singer()) {       // first, because it can fail: then nothing has changed
-                if (s.singer !== 'you') try { await h.singers[s.singer].load(window.Tone.getContext().rawContext); } catch { throw fail('singer_unavailable'); }
+                if (s.singer !== 'you') await this.untilStopped(h.singers[s.singer].load(window.Tone.getContext().rawContext).catch(() => { throw fail('singer_unavailable'); }));
                 if (epoch !== this.epoch) throw fail('stopped');
                 await h.setBacking(s.singer === 'you' ? 'voice' : s.singer);
             }
