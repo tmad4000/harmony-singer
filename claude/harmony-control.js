@@ -17,7 +17,7 @@
         /** @param engine a HarmonySinger  @param emit called with every unasked-for event */
         constructor(engine, emit = () => {}) {
             this.h = engine; this.emit = emit; this.queue = Promise.resolve(); this.epoch = 0;
-            this.stopReason = null; this.active = false; this.lastKey = null;
+            this.stopReason = null; this.active = false; this.lastKey = this.lastSung = null;
             this.request = null;    // { id } while the person has pressed Sing and the assistant has not answered yet
             this.requests = 0; this.starts = new Set(); this.output = '';
             this.cancelled = new Set();     // how to answer every unfinished command as soon as a stop comes
@@ -52,7 +52,7 @@
                 if (name === 'key') { out.key = window.HarmonyTheory.normalizeKeyRoot(value); if (!out.key) throw fail('unknown_key'); }
                 else if (name === 'resume') { if (typeof value !== 'boolean') throw fail('unknown_resume'); out.resume = value; }
                 else if (name === 'request') { if (!Number.isInteger(value)) throw fail('unknown_request'); out.request = value; }
-                else if (name === 'singer') { if (value !== 'you' && !Object.hasOwn(this.h.singers, value)) throw fail('unknown_singer'); out.singer = value; }
+                else if (name === 'singer') { if (!Object.hasOwn(window.HarmonyTheory.CREWS, value) && !Object.hasOwn(this.h.singers, value)) throw fail('unknown_singer'); out.singer = value; }
                 else if (!Object.hasOwn(CHOICES, name)) throw fail('unknown_setting');
                 else if (!CHOICES[name].includes(value)) throw fail('unknown_' + name);
                 else out[name] = value;
@@ -60,7 +60,7 @@
             return out;
         }
 
-        singer() { return Object.hasOwn(this.h.singers, this.h.backing) ? this.h.backing : 'you'; }
+        singer() { return Object.hasOwn(this.h.singers, this.h.backing) ? this.h.backing : this.h.crew; }
 
         /** A stop ends the wait at once, so whatever is asked next does not queue behind it. */
         async untilStopped(work) {
@@ -71,9 +71,12 @@
         async apply(s, epoch = this.epoch) {
             const h = this.h;
             if (s.singer && s.singer !== this.singer()) {       // first, because it can fail: then nothing has changed
-                if (s.singer !== 'you') await this.untilStopped(h.singers[s.singer].load(window.Tone.getContext().rawContext).catch(() => { throw fail('singer_unavailable'); }));
+                const recorded = Object.hasOwn(h.singers, s.singer);
+                if (recorded) await this.untilStopped(h.singers[s.singer].load(window.Tone.getContext().rawContext).catch(() => { throw fail('singer_unavailable'); }));
                 if (epoch !== this.epoch) throw fail('stopped');
-                await h.setBacking(s.singer === 'you' ? 'voice' : s.singer);
+                h.setCrew(recorded ? 'you' : s.singer);         // a recorded singer has a range of their own
+                const backing = recorded ? s.singer : 'voice';
+                if (backing !== h.backing) await h.setBacking(backing);
             }
             if (s.scale) h.setScale(s.scale);
             if (s.key) h.setKey(s.key);
@@ -141,7 +144,8 @@
             if (settings.resume && h.keyRoot === 'auto' && this.lastKey) {
                 h.pitchClassHist = this.lastKey.heard; h.detectedKey = this.lastKey.key; h.updateGains(); h.updateKeyStatus();   // with the notes behind it, or one long note would change it
             }
-            this.lastKey = null;
+            if (settings.resume && this.lastSung) { h.sungNotes = this.lastSung; h.stableMidi = null; }
+            this.lastKey = this.lastSung = null;
             track?.addEventListener('ended', () => { if (h.mediaStream?.getAudioTracks()[0] === track) this.stop('interrupted'); });
             return this.state();
         }
@@ -151,6 +155,7 @@
             this.epoch++; this.starts.clear();
             this.stopReason = reason;
             for (const cancel of [...this.cancelled]) cancel();
+            if (this.h.isRunning) this.lastSung = this.h.sungNotes;
             if (this.h.isRunning) this.lastKey = this.h.detectedKey && { key: { ...this.h.detectedKey }, heard: this.h.pitchClassHist.slice() };
             if (this.h.isRunning || this.h.starting) this.h.stop();
         }

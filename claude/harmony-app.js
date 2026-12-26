@@ -32,6 +32,35 @@ const SCALES = {
 
 // Harmony voices expressed in SCALE DEGREES (used for major / minor keys).
 // +2 degrees = a diatonic third, +4 = fifth, +5 = sixth, +7 = octave.
+// Who the shifted voices sound like. `size` moves the resonances of the voice (semitones: up is a smaller, lighter
+// singer), `range` is where that singer is comfortable (MIDI notes). Pitch alone would leave everybody sounding like you.
+const LIGHT = [55, 76], DARK = [43, 64], CHILD = [60, 80];
+const CREWS = {
+    you: null,
+    sisters:  { size: { upper: 3, lower: 2.2, soprano: 3.4, alto: 2.6, tenor: 2, bass: 1.5 }, range: { all: LIGHT } },
+    brothers: { size: { upper: -2.6, lower: -3, soprano: -2, alto: -2.4, tenor: -2.8, bass: -3 }, range: { all: DARK } },
+    mixed:    { size: { upper: 2.8, lower: -2.4, soprano: 3.2, alto: 2.2, tenor: -1.8, bass: -3 }, range: { upper: LIGHT, lower: DARK, soprano: [60, 79], alto: LIGHT, tenor: [48, 67], bass: DARK } },
+    kids:     { size: { upper: 4, lower: 3.5, soprano: 4.2, alto: 3.8, tenor: 3.5, bass: 3.2 }, range: { all: CHILD } }
+};
+const MAX_SHIFT = 17;           // further than this it stops sounding like a voice
+
+/** Whether a harmony this far away can move by this octave: not too far, never onto your own note, and above stays above. */
+function octaveFits(shift, octave, { above = false, below = false } = {}) {
+    const to = shift + octave;
+    return !octave || (Math.abs(to) <= MAX_SHIFT && to !== 0 && !(above && to < 0) && !(below && to > 0));
+}
+
+/**
+ * The octave (-12, 0 or 12) that puts a singer nearest the middle of their range, for a person who sings around
+ * `median`. `last` is kept unless another is clearly better, so the harmony does not jump about.
+ */
+function crewOctave(median, interval, [low, high], { above = false, below = false, last = 0 } = {}) {
+    const middle = (low + high) / 2, off = o => Math.abs(median + interval + o - middle);
+    const allowed = [0, 12, -12].filter(o => octaveFits(interval, o, { above, below }) && Math.abs(interval + o) < MAX_SHIFT);    // one to spare: in a key the real distance is often one more
+    const best = allowed.reduce((a, b) => off(b) < off(a) ? b : a, 0);
+    return allowed.includes(last) && off(last) - off(best) < 3 ? last : best;
+}
+
 const DEGREE_MODES = {
     unison:     { lower: 0,  upper: 0 },
     thirds:     { lower: -2, upper: 2 },
@@ -384,7 +413,7 @@ class HarmonySinger {
         this.pitchShifters = {};
         this.gains = {};
         this.voiceAnalysers = {};
-        this.voiceShifts = {};
+        this.voiceShifts = {}; this.voiceSizes = {};
         this.voiceTargets = {};
         this.gateGain = null;
         this.lpFilter = null;
@@ -455,6 +484,9 @@ class HarmonySinger {
         this.backing =['voice', 'piano', 'pad', 'voice+piano'].includes(this.params.get('backing')) ? this.params.get('backing') : 'voice';
         this.backingStyle = this.params.get('backingStyle') === 'chords' ? 'chords' : 'voices';
         this.instruments = {};        // kind -> Tone instrument
+        this.crew = 'you';            // one of CREWS
+        this.crewOctaves = {};        // voice -> where match-my-range put it
+        this.sungNotes = [];          // the last few seconds of singing, for the range
         this.singers = {};            // name -> singing-voice.js Singer, each also a `backing`
         this.instGain = null;
         this.instTap = null;
@@ -758,6 +790,7 @@ class HarmonySinger {
         });
         this.updateGains();
         if (this.isRunning && this.stableMidi !== null && this.voicePresent) this.updateInstrumentNotes(this.stableMidi);   // also for the note being held
+        if (CREWS[this.crew]) this.chooseOctavesAgain();
         this.logEvent('position', { position });
         return true;
     }
@@ -1891,7 +1924,7 @@ class HarmonySinger {
         this.pitchShifters = {};
         this.gains = {};
         this.voiceAnalysers = {};
-        this.voiceShifts = {};
+        this.voiceShifts = {}; this.voiceSizes = {};
         this.voiceTargets = {};
     }
 
@@ -1973,13 +2006,35 @@ class HarmonySinger {
         return this.playedPitchTail || [];
     }
 
+    setCrew(name) {
+        if (!Object.hasOwn(CREWS, name) || name === this.crew) return;
+        this.crew = name;
+        this.chooseOctavesAgain();
+    }
+
+    chooseOctavesAgain() {
+        this.crewOctaves = {};
+        this.stableMidi = null;         // re-target on the next frame
+    }
+
+    /** Moves a harmony note by whole octaves to where this singer of the crew is comfortable. */
+    crewShift(voice, shift, interval, others = []) {
+        const crew = CREWS[this.crew];
+        if (!crew || this.sungNotes.length < 30) return shift;      // about a second of singing: too little to know the range
+        const sorted = this.sungNotes.slice().sort((a, b) => a - b), two = !FOUR_VOICE_MODES.includes(this.currentMode);
+        const side = { above: two && voice === 'upper' && this.harmonyPosition !== 'both', below: two && voice === 'lower' && this.harmonyPosition !== 'both' };
+        const octave = this.crewOctaves[voice] = crewOctave(sorted[sorted.length >> 1], interval, crew.range[voice] || crew.range.all, { ...side, last: this.crewOctaves[voice] || 0 });
+        return octaveFits(shift, octave, side) && !others.includes(shift + octave) ? shift + octave : shift;    // chosen for the usual distance; this note's own may differ
+    }
+
     setVoiceShift(voice, semitones) {
-        if (this.voiceShifts[voice] === semitones) return;
-        this.voiceShifts[voice] = semitones;
+        const size = CREWS[this.crew]?.size[voice] || 0;
+        if (this.voiceShifts[voice] === semitones && this.voiceSizes[voice] === size) return;
+        this.voiceShifts[voice] = semitones; this.voiceSizes[voice] = size;
         const ps = this.pitchShifters[voice];
         if (!ps) return;
         if (this.engine === 'stretch') {
-            ps.schedule({ semitones, formantCompensation: true, formantBaseHz: 0 });
+            ps.schedule({ semitones, formantSemitones: size, formantCompensation: true, formantBaseHz: 0 });
         } else {
             ps.pitch = semitones;
         }
@@ -1989,14 +2044,11 @@ class HarmonySinger {
         const key = this.effectiveKey();
         const degreeMode = DEGREE_MODES[this.currentMode];
         const semiMode = SEMITONE_MODES[this.currentMode];
-        const shifts = {};
-        for (const voice of this.voiceNames()) {
-            let shift;
-            if (key.type === 'chromatic') {
-                shift = semiMode[voice];
-            } else {
-                shift = harmonyShiftInKey(inputMidi, key.root, SCALES[key.type], degreeMode[voice]);
-            }
+        const shifts = {}, voices = this.voiceNames();
+        for (const voice of voices) shifts[voice] = key.type === 'chromatic' ? semiMode[voice] : harmonyShiftInKey(inputMidi, key.root, SCALES[key.type], degreeMode[voice]);
+        for (const voice of voices) {
+            // No singer of a crew moves to where another one is or belongs: that would lose a part of the chord.
+            const shift = this.crewShift(voice, shifts[voice], semiMode[voice], voices.filter(v => v !== voice).map(v => shifts[v]));
             this.voiceTargets[voice] = inputMidi + shift;
             this.setVoiceShift(voice, shift);
             shifts[voice] = shift;
@@ -2012,7 +2064,7 @@ class HarmonySinger {
         if(!preserveInput && !this.internalRestart) window.harmonyDebug && (window.harmonyDebug.skip=false);
         clearTimeout(this.pitchTimer);
         this.voiceBuild = (this.voiceBuild || 0) + 1;   // discard voices still being built
-        if (!preserveInput) this.resetKeyDetection();   // the next song may be in another key
+        if (!preserveInput) { this.resetKeyDetection(); this.sungNotes = []; this.crewOctaves = {}; }   // the next song may be in another key and another range
         if (this.isRecording()) this.stopRecording();
         this.isRunning = false;
         if (this.debugContinuous) this.logEvent('debug-continuous', { on: false, reason: 'stop' });
@@ -2186,7 +2238,11 @@ class HarmonySinger {
                     this.stableMidi = midi;     // only once applied, so a failure is tried again
                 }
                 if (midi !== null && this.keyRoot === 'auto' && this.harmonicVoice) this.accumulateKeyEvidence(midi, now);
-                if (midi !== null) this.updatePitchDisplay(this.smoothedPitch, midi);
+                if (midi !== null) {
+                    this.updatePitchDisplay(this.smoothedPitch, midi);
+                    if (this.sungNotes.push(midi) > 300) this.sungNotes.shift();
+                    if (this.sungNotes.length === 30 && CREWS[this.crew]) this.applyHarmonyForMidi(midi);     // enough heard to know the range, also if this is still the first note
+                }
             } else {
                 this.noteTracker.rest();
                 if (this.lastPitch !== null) document.getElementById('currentNote').classList.remove('singing');
@@ -2516,7 +2572,7 @@ class HarmonySinger {
     }
 }
 
-window.HarmonyTheory = { soundsLikeSpeakers, outputKind, normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
+window.HarmonyTheory = { soundsLikeSpeakers, outputKind, normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, crewOctave, CREWS, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
 
 window.addEventListener('DOMContentLoaded', () => {
     window.harmonySinger = new HarmonySinger();

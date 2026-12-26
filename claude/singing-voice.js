@@ -87,7 +87,7 @@
         const found = {}, answer = await fetch(list, { redirect: 'error', signal: AbortSignal.timeout(5000) }); if (!answer.ok) throw new Error(`${answer.status} for the list of singers`);
         for (const [name, { label, notes }] of Object.entries(await answer.json())) {
             const files = Object.entries(notes).map(([note, file]) => ({ midi: toMidi(note), url: new URL(file, list) }));
-            if (!/^[a-z][a-z0-9-]{0,30}$/.test(name) || name === 'you' || !files.length || files.some(f => f.midi === null || f.url.origin !== location.origin)) throw new Error(`singer "${name}" is not usable`);
+            if (!/^[a-z][a-z0-9-]{0,30}$/.test(name) || Object.hasOwn(window.HarmonyTheory.CREWS, name) || !files.length || files.some(f => f.midi === null || f.url.origin !== location.origin)) throw new Error(`singer "${name}" is not usable`);
             found[name] = new Singer(String(label || name), files);
         }
         return found;

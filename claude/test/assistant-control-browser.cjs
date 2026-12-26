@@ -292,7 +292,7 @@ const tests = {
     async 'a singer sings the harmony, for as long as the note is held, in their own range'({ open }) {
         const { page, frame } = await open('input=tone&freq=220&singers=/voices/singers.json');
         const ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
-        assert.deepEqual(await frame.locator('#singerPick option').allTextContents(), ['your voice', 'Alex', 'Gone']);
+        assert.deepEqual(await frame.locator('#singerPick option').allTextContents(), ['your voice', 'sisters', 'brothers', 'men and women', 'kids', 'Alex', 'Gone']);
         const s = await ask('start', { key: 'C', mode: 'thirds', position: 'above', singer: 'alex' });
         assert.deepEqual([s.ok, s.state.singer], [true, 'alex']);
         await wait(900); assert.deepEqual(await sounding(frame), [], 'no shifted copy of the person');
@@ -315,14 +315,14 @@ const tests = {
         await wait(300); assert.deepEqual(await sounding(frame), ['upper']);
         for (const list of ['https://other.test/voices/singers.json', '/voices/foreign.json', '/voices/none.json']) {
             const other = await open(`input=tone&freq=220&singers=${encodeURIComponent(list)}`);
-            assert.equal(await other.frame.locator('#singerRow').isVisible(), false, list); assert.equal((await other.page.evaluate(() => ask('start', { singer: 'alex' }))).error, 'unknown_singer');
+            assert.equal(await other.frame.locator('#singerPick option').count(), 5, list); assert.equal((await other.page.evaluate(() => ask('start', { singer: 'alex' }))).error, 'unknown_singer');
         }
     },
     async 'slow recordings are refused in time and never take over later; a list that failed is asked for again'({ open }) {
         const { page, frame } = await open('input=tone&freq=220&singers=/voices/late.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
         assert.equal((await ask('start', { key: 'D', singer: 'alex' })).error, 'unknown_singer');
         VOICES['/voices/late.json'] = VOICES['/voices/singers.json'];
-        await frame.waitForFunction(() => harmonySinger.singers.alex, null, { timeout: 15000 }); assert.equal(await frame.locator('#singerRow').isVisible(), true);
+        await frame.waitForFunction(() => harmonySinger.singers.alex, null, { timeout: 15000 }); assert.equal(await frame.locator('#singerPick option[value=alex]').count(), 1);
         await ask('start', { key: 'D' });
         await frame.evaluate(() => { const get = fetch; window.slow = 12000; window.fetch = (u, o) => Promise.race([new Promise(r => setTimeout(r, slow)).then(() => get(u)), new Promise((_, no) => o?.signal?.addEventListener('abort', () => no(o.signal.reason)))]); });
         const began = Date.now(), late = await ask('set', { singer: 'alex' }); assert.equal(late.error, 'singer_unavailable'); assert.ok(Date.now() - began < 11500);
@@ -353,6 +353,83 @@ const tests = {
             for (let i = b - rate / 2 - 1920; i < b + 1920; i += 960) { let e = 0; for (let k = i; k < i + 1920; k++) e += (k < b ? x[k] : x[a + k - b]) ** 2; out.push(10 * Math.log10(e / 1920 * 2)); }
             return [f, Math.min(...out), Math.max(...out)]; }));
         for (const [f, low, high] of levels) assert.ok(low > -0.6 && high < 0.6, `${f} Hz: ${low.toFixed(1)} to ${high.toFixed(1)} dB`);
+    },
+    async 'sisters and brothers sound smaller and larger than you, on the same notes'({ open }) {
+        const { page, frame } = await open('input=tone&voice=1&freq=110');
+        await frame.evaluate(() => { harmonySinger.crewShift = (voice, shift) => shift; });       // octaves have their own test
+        await page.evaluate(() => ask('start', { key: 'A', mode: 'thirds', position: 'both' })); await wait(1500);
+        // The resonances of a harmony voice: the line joining its overtones, averaged over a second, on a scale of half semitones from 400 to 4000 Hz.
+        const listen = () => frame.evaluate(async () => {
+            const h = harmonySinger, out = {};
+            for (const v of ['upper', 'lower']) {
+                const tap = h.voiceAnalysers[v];
+                // Average power once, below. The analyser's default smoothing blends magnitudes across
+                // frames and biases the low voice's resonance estimate at 44.1 kHz.
+                tap.smoothingTimeConstant = 0;
+                const bins = new Float32Array(tap.frequencyBinCount), power = new Float64Array(bins.length), hz = h.audioContext.sampleRate / tap.fftSize;
+                for (let n = 0; n < 20; n++) { tap.getFloatFrequencyData(bins); bins.forEach((db, i) => { power[i] += 10 ** (db / 10); }); await new Promise(r => setTimeout(r, 50)); }
+                const note = h.voiceTargets[v], f0 = 440 * 2 ** ((note - 69) / 12), peaks = [], y = [];
+                for (let k = 1; k * f0 < 5000; k++) peaks[k] = 10 * Math.log10(Math.max(...power.slice(Math.round((k - 0.4) * f0 / hz), Math.round((k + 0.4) * f0 / hz) + 1)));
+                for (let k = 0; k < 80; k++) { const at = 400 * 2 ** (k / 24) / f0, i = Math.floor(at); y.push(peaks[i] + (peaks[i + 1] - peaks[i]) * (at - i)); }
+                const mid = 39.5, mean = y.reduce((p, q) => p + q) / 80, slope = y.reduce((sum, d, i) => sum + (i - mid) * (d - mean), 0) / y.reduce((sum, d, i) => sum + (i - mid) ** 2, 0);
+                y.forEach((d, i) => { y[i] = d - mean - slope * (i - mid); });      // a falling line matches itself anywhere, so only the bumps count
+                out[v] = { note, outline: y }; }
+            return out; });
+        /** By how many semitones the outline has moved: the shift at which the two match best. */
+        const moved = (from, to) => { let best = null;
+            for (let k = -14; k <= 14; k++) { const a = to.slice(Math.max(0, k), 80 + Math.min(0, k)), b = from.slice(Math.max(0, -k), 80 - Math.max(0, k)), n = a.length, ma = a.reduce((x, y) => x + y) / n, mb = b.reduce((x, y) => x + y) / n;
+                let ab = 0, aa = 0, bb = 0; a.forEach((x, i) => { ab += (x - ma) * (b[i] - mb); aa += (x - ma) ** 2; bb += (b[i] - mb) ** 2; }); const match = ab / Math.sqrt(aa * bb); if (!best || match > best.match) best = { semitones: k / 2, match }; }
+            return best; };
+        const heard = {};
+        for (const singer of ['you', 'sisters', 'brothers', 'kids', 'mixed']) { const r = await page.evaluate(s => ask('set', { singer: s }), singer); assert.equal(r.state.singer, singer); await wait(1200); heard[singer] = await listen(); }
+        const by = {}; for (const s in heard) { by[s] = {}; for (const v of ['upper', 'lower']) { by[s][v] = moved(heard.you[v].outline, heard[s][v].outline).semitones; assert.equal(heard[s][v].note, heard.you[v].note, 'the same note'); } }
+        if (process.env.SHOW) console.log(by);
+        // Read to half a semitone, and least surely for a small change on a low voice, so sisters are judged by both their voices.
+        const both = s => by[s].upper + by[s].lower;
+        assert.ok(both('sisters') >= 2 && by.sisters.lower >= 0 && by.sisters.lower > by.brothers.lower && by.sisters.upper >= 1 && by.kids.upper >= 2 && by.kids.lower >= 2 && both('kids') > both('sisters')
+            && both('brothers') <= -1 && by.brothers.upper < 0 && by.brothers.lower < 0 && by.mixed.upper >= 1 && by.mixed.lower < 0, JSON.stringify(by));
+    },
+    async 'each singer of a crew stays where they are comfortable, and above stays above'({ open }) {
+        const { page, frame } = await open('input=tone&voice=1&freq=130.81');           // C3, a low voice
+        const target = async args => { assert.equal((await page.evaluate(a => ask('set', a), args)).ok, true); await wait(500); return frame.evaluate(() => harmonySinger.voiceTargets); };
+        await page.evaluate(() => ask('start', { key: 'C', mode: 'thirds', position: 'above' })); await wait(2000);
+        assert.equal((await target({ singer: 'you' })).upper, 52);
+        assert.equal((await target({ singer: 'sisters' })).upper, 64, 'a woman would sing the E an octave higher');
+        assert.equal((await target({ singer: 'brothers' })).upper, 52);
+        assert.equal((await target({ singer: 'sisters', position: 'below' })).lower, 45, 'below stays below');
+        assert.equal((await target({ singer: 'you', mode: 'choir' })).soprano, 60);
+        assert.deepEqual(await frame.evaluate(() => { const c = HarmonyTheory.crewOctave, women = [55, 76]; return [c(60, 4, women), c(48, 4, women), c(76, 4, women), c(76, 4, women, { above: true }), c(56, 4, women, { last: 12 }), c(48, 12, women)]; }), [0, 12, -12, 0, 12, 0]);
+        await target({ mode: 'octaves', position: 'below', singer: 'sisters' }); assert.equal(await frame.evaluate(() => harmonySinger.voiceTargets.lower), 36, 'an octave below, not your own note');
+        assert.deepEqual(await frame.evaluate(() => { const bad = []; for (const range of [[55, 76], [41, 62], [60, 81], [48, 67]]) for (let median = 40; median < 77; median++) for (const i of [-12, -7, -4, 4, 7, 12]) for (const last of [-12, 0, 12]) { const total = i + HarmonyTheory.crewOctave(median, i, range, { above: i > 0, below: i < 0, last }); if (Math.sign(total) !== Math.sign(i) || Math.abs(total) > 17) bad.push([range, median, i, last]); } return bad; }), []);
+    },
+    async 'the octave of a crew is chosen while the first note is held, again for a new position, and afresh for a new song'({ open }) {
+        const { page, frame } = await open('input=tone&voice=1&freq=130.81'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        const targets = () => frame.evaluate(() => ({ ...harmonySinger.voiceTargets }));
+        await ask('start', { key: 'C', mode: 'thirds', position: 'above', singer: 'sisters' });
+        await frame.waitForFunction(() => harmonySinger.stableMidi !== null); await wait(1800); assert.equal((await targets()).upper, 64, 'one held C3, never let go');
+        await ask('set', { position: 'both' }); await wait(400); assert.deepEqual(await targets(), { upper: 64, lower: 57 }, 'the lower voice may now go above the person');
+        await ask('set', { position: 'below' }); await wait(400); assert.equal((await targets()).lower, 45);
+        await ask('stop'); assert.equal(await frame.evaluate(() => harmonySinger.sungNotes.length), 0);
+        await frame.evaluate(() => harmonySinger.params.set('freq', '392')); await ask('start', { position: 'above' }); await wait(2500); assert.equal((await targets()).upper, 71, 'the next song is high: B4, not B5');
+        await ask('stop'); await ask('start', { resume: true }); assert.ok(await frame.evaluate(() => harmonySinger.sungNotes.length >= 30), 'after a pause it is the same song');
+    },
+    async 'whatever the note, key and arrangement: never your own note, never too far, above stays above, and no part is lost'({ open }) {
+        const { frame } = await open('input=tone&freq=220');
+        const bad = await frame.evaluate(() => { const h = harmonySinger, bad = []; h.updateInstrumentNotes = () => {};
+            for (const crew of ['sisters', 'brothers', 'mixed', 'kids']) for (const mode of ['thirds', 'fifths', 'sixths', 'octaves', 'choir', 'barbershop', 'gospel', 'close']) for (const position of ['above', 'below', 'both']) for (const scale of ['major', 'minor']) for (const key of [0, 5]) for (const median of [45, 52, 60, 67, 74]) {
+                h.crew = crew; h.crewOctaves = {}; h.currentMode = mode; h.harmonyPosition = position; h.effectiveKey = () => ({ root: key, type: scale }); h.sungNotes = Array(60).fill(median);
+                for (let note = median - 8; note <= median + 8; note++) { h.voiceTargets = {}; h.applyHarmonyForMidi(note);
+                    if (new Set(Object.values(h.voiceTargets)).size !== Object.keys(h.voiceTargets).length) bad.push([crew, mode, scale, key, median, note, 'two on one note'].join(' '));
+                    for (const [voice, target] of Object.entries(h.voiceTargets)) { const by = target - note;
+                        if (Math.abs(by) > 17 || by === 0 || (position === 'above' && voice === 'upper' && by < 0) || (position === 'below' && voice === 'lower' && by > 0)) bad.push([crew, mode, position, scale, key, median, note, voice, by].join(' ')); } } }
+            return bad; });
+        assert.deepEqual([bad.length, bad.slice(0, 5)], [0, []]);
+    },
+    async 'a recorded singer after a crew sings in their own octave'({ open }) {
+        const { page, frame } = await open('input=tone&voice=1&freq=130.81&singers=/voices/singers.json');
+        const notes = async singer => { assert.equal((await page.evaluate(s => ask('set', { singer: s }), singer)).ok, true); await wait(900); return frame.evaluate(() => harmonySinger.instNotes.slice()); };
+        await page.evaluate(() => ask('start', { key: 'C', mode: 'thirds', position: 'above' })); await wait(2000); const direct = await notes('alex'); assert.equal(direct.length, 1);
+        await notes('kids'); assert.deepEqual(await notes('alex'), direct);
     },
     async 'Stop while a singer is still downloading opens no microphone afterwards'({ open }) {
         const { page, frame } = await open('singers=/voices/singers.json');
