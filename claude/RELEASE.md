@@ -1,6 +1,4 @@
-## Unreleased: control safety and opt-in recording
-
-Give this a version (`version.json`, `app-features.js`, the page's `harmony-version`) when it is released.
+## 2026-12-26-recording-opt-in-1
 
 **Recording is off until someone turns it on.** It used to be on for a new visitor, which sent microphone audio to Ideaflow by default. A saved choice, either way, is kept.
 
