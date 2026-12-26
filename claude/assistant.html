@@ -25,6 +25,9 @@
       </select>
       <select id="scalePick" aria-label="Major or minor"><option value="major">major</option><option value="minor">minor</option></select>
     </label>
+    <label class="key" id="singerRow" hidden>Sung by
+      <select id="singerPick"><option value="you">your voice</option></select>
+    </label>
   </div>
   <canvas id="stage" role="img" aria-label="Your pitch and the harmony"></canvas>
   <div class="chips" role="group" aria-label="Harmony">
@@ -45,6 +48,7 @@
 </div>
 <script src="quiet-voice-gate.js"></script>
 <script src="harmony-app.js"></script>
+<script src="singing-voice.js"></script>
 <script src="harmony-control.js"></script>
 <script src="assistant.js"></script>
 </body>

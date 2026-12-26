@@ -30,11 +30,12 @@ this page starts only when it is told to, and plays only the harmony.
 | `scale` | `major`, `minor` |
 | `mode` | `thirds`, `fifths`, `sixths`, `octaves`, `choir`, `barbershop`, `gospel`, `close` |
 | `position` | `above`, `below`, `both` |
+| `singer` | `you` (your own voice, shifted), or a singer's name, see below |
 | `output` | `headphones` only. Say it when the person has said they wear headphones: it answers `needs_headphones` and `confirm_headphones`, for the output in use at that moment |
 | `request` | the number from `start_requested`, on the `start` that answers it |
 | `resume` | `true` on `start` only: go on with the key found before the last stop, for a pause of one command |
 
-- An unknown value is refused (`unknown_key`, `unknown_mode`, …) and **nothing** in that message is applied.
+- An unknown value is refused (`unknown_key`, `unknown_mode`, `unknown_singer`, …) and **nothing** in that message is applied.
 - `start` answers once Harmony is running. `set` answers once the new voices are ready. They run one after the other.
 - `stop` is immediate and cancels what is waiting; a cancelled command answers `stopped`.
 - `start` can fail with `mic_denied`, `no_microphone`, `mic_busy`, `needs_tap`, `needs_headphones` (the output is
@@ -42,7 +43,7 @@ this page starts only when it is told to, and plays only the harmony.
   with `could_not_change`, and Harmony has then stopped.
 - `stopped` reasons: `user`, `command`, `interrupted` (the microphone went away),
   `needs_headphones` or `confirm_headphones` (the output changed), `error`.
-- `state`: `{ running, waitingForKey, keySource, key, scale, mode, position, output }`. `key` is `null` until it is known.
+- `state`: `{ running, waitingForKey, keySource, key, scale, mode, position, singer, output }`. `key` is `null` until it is known.
   `output` is `headphones`, `speakers` or `unknown`.
 - With `scale: major` a song in A minor is reported as C. Those keys have the same notes, so the harmony is the same.
 
@@ -59,3 +60,18 @@ The assistant must release its own microphone (stop the track, not just disable 
 after a `stopped` event, a failed `start`, or the answer to `stop`. The microphone is already released at that point,
 with one exception: after a `stop` while the browser is still asking for permission, saying yes to that question opens
 the microphone for a moment. Harmony closes it again at once and does not sing.
+
+## Singers
+
+Instead of shifted copies of the person's own voice, someone else can sing the harmony. Give the page a list, on the same
+origin, of recorded vowels: `assistant.html?singers=/voices/singers.json`.
+
+```json
+{ "alex": { "label": "Alex", "notes": { "E3": "alex/E3.mp3", "G3": "alex/G3.mp3" } } }
+```
+
+- Files are relative to the list. Record a steady "ah" of about 8 seconds, one note every 3 semitones, all equally loud.
+- Notes are held by repeating the steady part (from 1.5 s to 0.6 s before the end). Under about 3 seconds it does not repeat.
+- Harmony notes outside the recorded range move by octaves.
+- A singer holds one vowel; there are no words. Only use a voice you may use.
+- `singer_unavailable`: the recordings did not load. Nothing was changed. Without a usable list, only `you` exists.
