@@ -130,52 +130,52 @@ function keyDisplayName(root, type) {
 }
 
 /**
- * Turns a stream of pitch readings, one per frame and not smoothed, into the sung note. Three ways to a new note:
- * - Far: for a few frames the pitch is past `hold` semitones from this note, and past this singer's own swing. Quick.
- * - Level: a few frames nearer to another note that hardly move. A swing of vibrato is never level; a short note is.
- * - Middle: over about one cycle of vibrato (`cycleFrames`), both the average and the half-way point between the
- *   extremes lie past `lean`. Then the singer is on the next note, a little off pitch or with a wide swing. A window
- *   that moves far and does not come back is a leap or a slide, and its average would be a note nobody sang.
+ * Turns a stream of pitch readings, one per frame and not smoothed, into the sung note.
+ * - The usual way: a short average leaves the current note by more than `hold` semitones and has caught up with the voice.
+ *   A jump restarts the average, so it never passes through notes nobody sang. During vibrato the hold is wider.
+ * - Off pitch: over about one cycle of vibrato (`cycleFrames`), both the mean and the half-way point between the extremes
+ *   lie past `lean`. Then the singer is on the next note, a little off. A window that moves far and does not come back is a
+ *   leap or a slide, and its middle would be a note nobody sang.
  */
 class NoteTracker {
-    constructor({ hold = 0.8, cycleFrames = 8, lean = 0.57, level = 0.1, gapFrames = 8 } = {}) {
-        Object.assign(this, { hold, cycleFrames, lean, level, gapFrames });
+    constructor({ hold = 0.65, vibratoHold = 0.75, jump = 1.2, settled = 0.4, cycleFrames = 8, lean = 0.57, gapFrames = 8 } = {}) {
+        Object.assign(this, { hold, vibratoHold, jump, settled, cycleFrames, lean, gapFrames });
         this.reset();
     }
-    reset() { this.note = null; this.silent = 0; this.fresh = true; this.cycle = []; this.swing = 0; this.forget(); }
-    forget() { this.candidate = null; this.run = []; this.far = 0; }
-    /** No voice this frame. After a short rest the next note is judged on its own, not against the last one. */
-    rest() {
-        this.forget(); this.cycle = []; this.swing = 0;
-        if (++this.silent >= this.gapFrames) this.fresh = true;
+    reset() { this.note = null; this.silent = 0; this.startOver(); this.forget(); }
+    /** The next note is judged on its own, not against the last one. */
+    startOver() { this.fresh = true; this.average = null; this.jumps = 0; this.recent = []; }
+    forget() { this.cycle = []; this.candidate = null; this.heard = 0; }
+    /** No voice this frame. */
+    rest() { this.forget(); if (++this.silent >= this.gapFrames) this.startOver(); }
+    arrive(note) { this.note = note; this.fresh = false; this.forget(); return note; }
+    /** How far a full cycle of readings swings, and whether it comes back, as vibrato does and a step does not. */
+    swing(readings) {
+        if (readings.length < this.cycleFrames) return null;
+        const low = Math.min(...readings), high = Math.max(...readings), half = (low + high) / 2;
+        return { half, width: high - low, returns: readings.filter((m, i) => i && (m > half) !== (readings[i - 1] > half)).length >= 2 };
     }
-    arrive(note) { this.note = note; this.fresh = false; this.cycle = []; this.forget(); return note; }
-    /** The middle of the last full cycle, or null. Of two estimates, the one nearer the current note. */
+    /** The middle of the last full cycle on this note, or null. Of two estimates, the one nearer the current note. */
     middle() {
-        if (this.cycle.length < this.cycleFrames) return null;
-        const low = Math.min(...this.cycle), high = Math.max(...this.cycle), half = (low + high) / 2;
-        const crossings = this.cycle.filter((m, i) => i && (m > half) !== (this.cycle[i - 1] > half)).length;
-        if (high - low > (crossings >= 2 ? 2.6 : 1.2)) return null;
-        if (crossings >= 2 && this.candidate === null) this.swing = (high - low) / 2;
-        const mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length;
+        const s = this.swing(this.cycle);
+        if (!s || s.width > (s.returns ? 2.6 : 1.2)) return null;
+        const half = s.half, mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length;
         if (this.note === null || this.fresh) return (mean + half) / 2;
         return Math.abs(mean - this.note) < Math.abs(half - this.note) ? mean : half;
     }
     /** @param {number} midi fractional MIDI pitch. @returns {number|null} the current note. */
     update(midi) {
         this.silent = 0;
-        const near = Math.round(midi), settled = this.note !== null && !this.fresh;
-        this.cycle.push(midi); if (this.cycle.length > this.cycleFrames) this.cycle.shift();
-        const middle = this.middle();
-        if (middle !== null && (!settled || Math.abs(middle - this.note) > this.lean)) return this.arrive(Math.round(middle));
-        if (settled && near === this.note) { this.forget(); return this.note; }
-        if (near !== this.candidate) { this.forget(); this.candidate = near; }
-        this.run.push(midi);                                        // frames in a row nearest to this other note
-        if (!settled) return this.run.length >= 2 ? this.arrive(near) : this.note;
-        const off = Math.abs(midi - this.note), frames = Math.abs(near - this.note) > 2 ? 2 : 3, last = this.run.slice(-frames);
-        this.far = off > Math.max(this.hold, this.swing + 0.1) ? this.far + 1 : 0;
-        const isLevel = off > 0.6 && last.length === frames && Math.max(...last) - Math.min(...last) < this.level;
-        return isLevel || this.far >= frames ? this.arrive(near) : this.note;
+        for (const list of [this.cycle, this.recent]) { list.push(midi); if (list.length > this.cycleFrames) list.shift(); }
+        if (this.average === null) this.average = midi;
+        else if (Math.abs(midi - this.average) <= this.jump) { this.jumps = 0; this.average = (this.average + midi) / 2; }
+        else if (++this.jumps >= 2) { this.jumps = 0; this.average = midi; }       // one stray reading is not a leap
+        const known = this.note !== null && !this.fresh, middle = this.middle(), around = this.swing(this.recent);
+        if (middle !== null && (!known || Math.abs(middle - this.note) > this.lean)) return this.arrive(Math.round(middle));
+        const near = Math.round(this.average);
+        if (known && (near === this.note || Math.abs(this.average - this.note) < (around?.returns && around.width > 0.4 ? this.vibratoHold : this.hold) || Math.abs(midi - this.average) > this.settled)) { this.candidate = null; return this.note; }
+        if (near !== this.candidate) { this.candidate = near; this.heard = 0; }
+        return ++this.heard >= 2 ? this.arrive(near) : this.note;
     }
 }
 
