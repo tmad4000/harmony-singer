@@ -81,6 +81,12 @@ const tests = {
             assert.deepEqual(got, { note: Math.round(69 + 12 * Math.log2(to / 440)), later: 0 }, `${from} to ${to}, ${flat} cents`);
         }
     },
+    async 'very wide vibrato, a semitone away, arrives and holds'(open) {
+        const p = await open('voice=1&key=C&freq=246.94');
+        const got = await p.evaluate(async () => { const h = harmonySinger; h.testExtra.at(-1).gain.value = 80; h.setTestFrequency(261.63); await new Promise(r => setTimeout(r, 1000)); const n = h.log.length;
+            await new Promise(r => setTimeout(r, 3000)); return { note: h.stableMidi, later: h.log.slice(n).filter(e => e.type === 'note').length }; });
+        assert.deepEqual(got, { note: 60, later: 0 });
+    },
     async 'the last of several quick mode changes wins'(open) {
         const p = await open('freq=220&key=C');
         for (const [sequence, voices] of [[['choir', 'thirds'], ['lower', 'upper']], [['choir', 'thirds', 'gospel', 'sixths', 'choir'], ['alto', 'bass', 'soprano', 'tenor']], [['jazz', 'fifths', 'choir', 'octaves'], ['lower', 'upper']]]) {

@@ -130,33 +130,35 @@ function keyDisplayName(root, type) {
 }
 
 /**
- * Turns a stream of pitch estimates into the sung note.
- * - A pitch well inside another note (`hold` semitones from this one) is that note, once heard for `leapFrames` frames
- *   in a row, or `nearFrames` for a neighbouring semitone, which is where vibrato and real steps look alike.
- * - Closer than that, only the middle of the swing can tell. Over about one cycle of vibrato (`cycleFrames`), if both
- *   the average and the half-way point between the extremes lie past `lean`, the singer is on the next note, a little
- *   off pitch. Judging that frame by frame either flaps or never arrives.
- * - A cycle that spans more than `maxSwing` is a leap, not vibrato: averaging it would invent notes nobody sang.
+ * Turns a stream of pitch readings, one per frame and not smoothed, into the sung note. Three ways to a new note:
+ * - Far: for a few frames the pitch is past `hold` semitones from this note, and past this singer's own swing. Quick.
+ * - Level: a few frames nearer to another note that hardly move. A swing of vibrato is never level; a short note is.
+ * - Middle: over about one cycle of vibrato (`cycleFrames`), both the average and the half-way point between the
+ *   extremes lie past `lean`. Then the singer is on the next note, a little off pitch or with a wide swing. A window
+ *   that moves far and does not come back is a leap or a slide, and its average would be a note nobody sang.
  */
 class NoteTracker {
-    constructor({ hold = 0.8, leapFrames = 2, nearFrames = 3, cycleFrames = 8, lean = 0.57, maxSwing = 1.6, gapFrames = 8 } = {}) {
-        Object.assign(this, { hold, leapFrames, nearFrames, cycleFrames, lean, maxSwing, gapFrames });
+    constructor({ hold = 0.8, cycleFrames = 8, lean = 0.57, level = 0.1, gapFrames = 8 } = {}) {
+        Object.assign(this, { hold, cycleFrames, lean, level, gapFrames });
         this.reset();
     }
-    reset() { this.note = null; this.silent = 0; this.fresh = true; this.cycle = []; this.forget(); }
-    forget() { this.candidate = null; this.heard = 0; this.beyond = 0; }
+    reset() { this.note = null; this.silent = 0; this.fresh = true; this.cycle = []; this.swing = 0; this.forget(); }
+    forget() { this.candidate = null; this.run = []; this.far = 0; }
     /** No voice this frame. After a short rest the next note is judged on its own, not against the last one. */
     rest() {
-        this.forget(); this.cycle = [];
+        this.forget(); this.cycle = []; this.swing = 0;
         if (++this.silent >= this.gapFrames) this.fresh = true;
     }
     arrive(note) { this.note = note; this.fresh = false; this.cycle = []; this.forget(); return note; }
-    /** The middle of the last full cycle, or null while there is none. Of two estimates, the one nearer the current note. */
+    /** The middle of the last full cycle, or null. Of two estimates, the one nearer the current note. */
     middle() {
         if (this.cycle.length < this.cycleFrames) return null;
-        const low = Math.min(...this.cycle), high = Math.max(...this.cycle);
-        if (high - low > this.maxSwing) return null;
-        const mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length, half = (low + high) / 2;
+        const low = Math.min(...this.cycle), high = Math.max(...this.cycle), half = (low + high) / 2;
+        const crossings = this.cycle.filter((m, i) => i && (m > half) !== (this.cycle[i - 1] > half)).length;
+        if (high - low > (crossings >= 2 ? 2.6 : 1.2)) return null;
+        if (crossings >= 2 && this.candidate === null) this.swing = (high - low) / 2;
+        const mean = this.cycle.reduce((a, b) => a + b, 0) / this.cycle.length;
+        if (this.note === null || this.fresh) return (mean + half) / 2;
         return Math.abs(mean - this.note) < Math.abs(half - this.note) ? mean : half;
     }
     /** @param {number} midi fractional MIDI pitch. @returns {number|null} the current note. */
@@ -164,16 +166,16 @@ class NoteTracker {
         this.silent = 0;
         const near = Math.round(midi), settled = this.note !== null && !this.fresh;
         this.cycle.push(midi); if (this.cycle.length > this.cycleFrames) this.cycle.shift();
-        if (settled) {
-            const middle = this.middle();
-            if (middle !== null && Math.abs(middle - this.note) > this.lean) return this.arrive(Math.round(middle));
-            if (near === this.note) { this.forget(); return this.note; }
-        }
+        const middle = this.middle();
+        if (middle !== null && (!settled || Math.abs(middle - this.note) > this.lean)) return this.arrive(Math.round(middle));
+        if (settled && near === this.note) { this.forget(); return this.note; }
         if (near !== this.candidate) { this.forget(); this.candidate = near; }
-        this.heard++;                                                                   // frames in a row on this new note
-        this.beyond = settled && Math.abs(midi - this.note) > this.hold ? this.beyond + 1 : 0;   // of those, past the hold
-        const arrived = settled ? this.beyond >= (Math.abs(near - this.note) === 1 ? this.nearFrames : this.leapFrames) : this.heard >= this.leapFrames;
-        return arrived ? this.arrive(near) : this.note;
+        this.run.push(midi);                                        // frames in a row nearest to this other note
+        if (!settled) return this.run.length >= 2 ? this.arrive(near) : this.note;
+        const off = Math.abs(midi - this.note), frames = Math.abs(near - this.note) > 2 ? 2 : 3, last = this.run.slice(-frames);
+        this.far = off > Math.max(this.hold, this.swing + 0.1) ? this.far + 1 : 0;
+        const isLevel = off > 0.6 && last.length === frames && Math.max(...last) - Math.min(...last) < this.level;
+        return isLevel || this.far >= frames ? this.arrive(near) : this.note;
     }
 }
 
@@ -2132,10 +2134,11 @@ class HarmonySinger {
                     }
                     if (best !== pitch && bestCents < 150) pitch = best;
                 }
+                let sung = pitch;       // the tracker judges what was heard; smoothing is for the display
                 if (this.smoothedPitch !== null && Math.abs(12 * Math.log2(pitch / this.smoothedPitch)) > 7) {
                     // big jump (usually an octave error): believe it only if it persists
                     this.jumpFrames++;
-                    if (this.jumpFrames >= 3) { this.smoothedPitch = pitch; this.jumpFrames = 0; }
+                    if (this.jumpFrames >= 3) { this.smoothedPitch = pitch; this.jumpFrames = 0; } else sung = this.smoothedPitch;
                 } else {
                     this.jumpFrames = 0;
                     // Smooth within a note only. Averaging across a step would pass through notes nobody sang.
@@ -2144,7 +2147,7 @@ class HarmonySinger {
                         ? pitch
                         : this.smoothedPitch * this.smoothing + pitch * (1 - this.smoothing);
                 }
-                const midi = this.noteTracker.update(freqToMidi(this.smoothedPitch));
+                const midi = this.noteTracker.update(freqToMidi(sung));
                 if (midi !== null && midi !== this.stableMidi) {
                     this.applyHarmonyForMidi(midi);
                     this.stableMidi = midi;     // only once applied, so a failure is tried again
