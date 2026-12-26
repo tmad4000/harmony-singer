@@ -182,6 +182,12 @@ class NoteTracker {
     }
 }
 
+/** Whether the browser's name for the output means loudspeakers. An unknown name does not. */
+const soundsLikeSpeakers = label => /speaker|built.in|internal/i.test(label) && !/headphone|airpod|bud|earphone/i.test(label);
+
+/** The same question with a third answer: many outputs (a monitor, a Bluetooth speaker, no name at all) could be either. */
+const outputKind = label => soundsLikeSpeakers(label) ? 'speakers' : /headphone|headset|airpod|bud|earphone/i.test(label) ? 'headphones' : 'unknown';
+
 function freqToMidi(freq) {
     return 12 * Math.log2(freq / 440) + 69;
 }
@@ -358,6 +364,8 @@ function findSpectralPeaks(spec, binHz, minHz, maxHz, minPapr, minDb) {
 class HarmonySinger {
     constructor() {
         this.params = new URLSearchParams(window.location.search);
+        // An assistant's page starts only when it is told to, and never records. Its address cannot change that.
+        if (document.documentElement.dataset.page === 'assistant') for (const name of [...this.params.keys()]) if (!['input', 'freq', 'voice', 'wave'].includes(name)) this.params.delete(name);
 
         // Audio nodes
         this.mic = null;            // Tone.Gain: the guarded input every voice and the monitor read from
@@ -416,7 +424,7 @@ class HarmonySinger {
         this.extraProtection = false;
         this.speakerChecks=new Map();this.outputDefaultPending=!this.params.has('speaker');
         try{const saved=JSON.parse(localStorage.getItem('harmony-singer-settings-v1')||'{}');if(typeof saved.speaker==='boolean'||[0,1].includes(saved.outputProtection))this.outputDefaultPending=false;}catch(_){}
-        navigator.mediaDevices?.addEventListener?.('devicechange',async()=>{this.speakerChecks.clear();const label=await this.readOutputLabel();this.logEvent('device-change',{outputLabel:label});if(!this.speakerMode&&/speaker|built.in|internal/i.test(label)&&!/headphone|airpod|bud|earphone/i.test(label)){this.setOutputPosition(1);this.onOutputSafetyChange?.();}});
+        navigator.mediaDevices?.addEventListener?.('devicechange',async()=>{this.speakerChecks.clear();const label=await this.readOutputLabel();this.logEvent('device-change',{outputLabel:label});if(this.onOutputChange)this.onOutputChange(label);else if(!this.speakerMode&&soundsLikeSpeakers(label)){this.setOutputPosition(1);this.onOutputSafetyChange?.();}});
         // How speaker mode deals with its own sound coming back into the mic:
         //   canceller - our reference echo canceller (echo-canceller.js): subtracts the known playback,
         //               never turns the microphone down. Default.
@@ -765,6 +773,7 @@ class HarmonySinger {
         const keySelect = document.getElementById('keyRoot');
         if (keySelect && keySelect.value !== root) keySelect.value = root;
         this.stableMidi = null;
+        if (this.holdForKey) this.updateGains();
         this.updateKeyStatus();
         this.logEvent('key', { root });
         return true;
@@ -775,6 +784,12 @@ class HarmonySinger {
         this.detectedKey = null;
         this.pitchClassHist = new Float32Array(12);
         this.lastKeyScan = 0;
+        if (this.holdForKey) this.updateGains();
+    }
+
+    /** With `holdForKey`, an automatic key stays silent until it is known, instead of guessing C. */
+    waitingForKey() {
+        return !!this.holdForKey && this.keyRoot === 'auto' && !this.detectedKey && this.currentScale !== 'chromatic';
     }
 
     setScale(scale) {
@@ -1046,7 +1061,7 @@ class HarmonySinger {
         const posGroup = document.getElementById('positionGroup');
         if (posGroup) posGroup.classList.toggle('dimmed', FOUR_VOICE_MODES.includes(mode));
         if (!opts.silent) this.logEvent('mode', { mode });
-        if (this.isRunning && !opts.silent) this.rebuildVoices();
+        if (this.isRunning && !opts.silent) this.voicesReady = this.rebuildVoices();
         return true;
     }
 
@@ -1143,10 +1158,14 @@ class HarmonySinger {
         const res = detectKeyFromHistogram(Array.from(this.pitchClassHist), allowed);
         if (!res || res.total < 40) return;
         const margin = res.best.score - res.second.score;
+        // When silence is the alternative, wait for a tune instead of guessing from one long note, but not for ever.
+        const heard = this.pitchClassHist.filter(x => x > res.total * 0.05).length;
+        if (this.holdForKey && !this.detectedKey && (heard < 3 || margin < 0.03) && res.total < 200) return;
         if (!this.detectedKey || res.best.root !== this.detectedKey.root) {
             if (!this.detectedKey || margin > 0.03 || res.best.score > this.detectedKey.score + 0.05) {
                 this.detectedKey = { ...res.best };
                 this.stableMidi = null;
+                if (this.holdForKey) this.updateGains();
                 this.updateKeyStatus();
                 this.logEvent('auto-key', { root: NOTE_NAMES[res.best.root], type: res.best.type, score: +res.best.score.toFixed(3) });
             }
@@ -1894,9 +1913,9 @@ class HarmonySinger {
         // only held back when the measured loop needs it (speakerTrim, applied on trimGain).
         const cap = (this.speakerMode && (!this.usingCanceller() || this.extraProtection)) ? 0.7 : 1;
         const duck = (!this.debugContinuous && this.speakerMode && performance.now() < this.duckUntil) ? 0.5 : 1;
-        const wanted = this.voiceNames();
+        const wanted = this.voiceNames(), waiting = this.waitingForKey();
         const voiceOn = (this.backing === 'voice' || this.backing === 'voice+piano') ? 1 : 0;
-        if (this.instGain) this.instGain.gain.value = this.instrumentKind() ? this.harmonyVolume * 0.9 * (this.speakerMode ? 0.85 : 1) : 0;
+        if (this.instGain) this.instGain.gain.value = this.instrumentKind() && !waiting ? this.harmonyVolume * 0.9 * (this.speakerMode ? 0.85 : 1) : 0;
         Object.keys(this.gains).forEach(key => {
             let level;
             if (four) {
@@ -1907,7 +1926,7 @@ class HarmonySinger {
                 if (this.harmonyPosition === 'below' && key === 'upper') play = false;
                 level = play ? this.harmonyVolume * 0.6 : 0;
             }
-            if (!wanted.includes(key)) level = 0;   // left over from the previous mode, about to be replaced
+            if (!wanted.includes(key) || waiting) level = 0;   // left over from the previous mode, about to be replaced
             this.gains[key].gain.value = level * cap * duck * voiceOn;
         });
     }
@@ -2041,6 +2060,7 @@ class HarmonySinger {
         this.guardCandidates = [];
         this.renderCheckResult();
         this.updateUI();
+        if (!preserveInput) this.onStop?.();
     }
 
     // ---------- Pitch detection + feedback guard loop ----------
@@ -2331,6 +2351,7 @@ class HarmonySinger {
             const low = document.getElementById('lowNote');
             const you = document.getElementById('youNote');
             const high = document.getElementById('highNote');
+            if (!low || !you || !high) return;      // a page without the three-voice readout
             if (this.voiceTargets.lower !== undefined) low.textContent = midiToName(this.voiceTargets.lower);
             you.textContent = midiToName(midi);
             if (this.voiceTargets.upper !== undefined) high.textContent = midiToName(this.voiceTargets.upper);
@@ -2485,7 +2506,7 @@ class HarmonySinger {
     }
 }
 
-window.HarmonyTheory = { normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
+window.HarmonyTheory = { soundsLikeSpeakers, outputKind, normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
 
 window.addEventListener('DOMContentLoaded', () => {
     window.harmonySinger = new HarmonySinger();

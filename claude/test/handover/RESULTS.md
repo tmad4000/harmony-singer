@@ -19,9 +19,9 @@ also loads the engine, so the first three rows leave it out (11). Milliseconds:
 | Assistant's new microphone attached | 17 | 21 |
 | Assistant's far end hears the singer | 513 | 936 |
 
-- The last row is the call's own audio buffer: sound is late, not lost. On a heavily loaded Mac (repeated 2026-12-26) it was 1.1 s, and the
-  other rows stayed within 15 ms of this table. The buffer
-  also keeps playing what it already has for about a second after the release.
+- The last row is the call's own audio buffer: sound is late, not lost. On a heavily loaded M3 (repeated 2026-12-26) it was 1.1 s while
+  the other rows stayed within 15 ms. On an M5 under a much higher load they rose too: listening 127, first harmony 239,
+  assistant's microphone attached 85. The buffer also keeps playing what it already has for about a second after the release.
 - Harmony's track had ended every time before the assistant opened a new one.
 
 ## Delay

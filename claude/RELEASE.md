@@ -6,7 +6,7 @@ Give this a version (`version.json`, `app-features.js`, the page's `harmony-vers
 
 **Harmony no longer plays notes nobody asked for.**
 - Changing the harmony while singing builds the new voices first and swaps them in together. Quick changes no longer leave voices from two modes sounding, and the newest choice wins.
-- Vibrato near the boundary between two notes no longer makes the harmony flap, and moving between notes no longer passes through a wrong one.
+- Vibrato near the boundary between two notes makes the harmony flap far less, and a jump of a whole tone or more no longer passes through a wrong one. The price: quick half steps (five or six a second) sung flat or with vibrato are missed more often.
 - Keys can be spelled the usual ways (`Eb`, `E flat`, `D#`). An unknown key, scale or mode is refused and logged instead of playing in C. `setKey`, `setScale`, `setMode` and `setPosition` return `true` or `false`.
 - "Auto key" starts listening afresh when it is chosen and after Stop, so the last song's key does not carry over.
 - An error in one pitch reading no longer ends pitch tracking while the page still says it is listening. If errors persist for about a second, Harmony stops and says so.
