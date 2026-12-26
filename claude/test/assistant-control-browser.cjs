@@ -361,7 +361,12 @@ const tests = {
         // The resonances of a harmony voice: the line joining its overtones, averaged over a second, on a scale of half semitones from 400 to 4000 Hz.
         const listen = () => frame.evaluate(async () => {
             const h = harmonySinger, out = {};
-            for (const v of ['upper', 'lower']) { const tap = h.voiceAnalysers[v], bins = new Float32Array(tap.frequencyBinCount), power = new Float64Array(bins.length), hz = h.audioContext.sampleRate / tap.fftSize;
+            for (const v of ['upper', 'lower']) {
+                const tap = h.voiceAnalysers[v];
+                // Average power once, below. The analyser's default smoothing blends magnitudes across
+                // frames and biases the low voice's resonance estimate at 44.1 kHz.
+                tap.smoothingTimeConstant = 0;
+                const bins = new Float32Array(tap.frequencyBinCount), power = new Float64Array(bins.length), hz = h.audioContext.sampleRate / tap.fftSize;
                 for (let n = 0; n < 20; n++) { tap.getFloatFrequencyData(bins); bins.forEach((db, i) => { power[i] += 10 ** (db / 10); }); await new Promise(r => setTimeout(r, 50)); }
                 const note = h.voiceTargets[v], f0 = 440 * 2 ** ((note - 69) / 12), peaks = [], y = [];
                 for (let k = 1; k * f0 < 5000; k++) peaks[k] = 10 * Math.log10(Math.max(...power.slice(Math.round((k - 0.4) * f0 / hz), Math.round((k + 0.4) * f0 / hz) + 1)));
