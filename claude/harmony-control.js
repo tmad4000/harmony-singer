@@ -4,7 +4,7 @@
  */
 (() => {
     'use strict';
-    const VERSION = 1, WAIT_MS = 8000;
+    const VERSION = 1, WAIT_MS = 8000, NO_NAME = 'Not exposed by browser';
     const CHOICES = {
         scale: ['major', 'minor'],
         mode: ['thirds', 'fifths', 'sixths', 'octaves', 'choir', 'barbershop', 'gospel', 'close'],
@@ -19,20 +19,22 @@
             this.h = engine; this.emit = emit; this.queue = Promise.resolve(); this.epoch = 0;
             this.stopReason = null; this.active = false; this.lastKey = null;
             this.request = null;    // { id } while the person has pressed Sing and the assistant has not answered yet
-            this.requests = 0; this.starting = false; this.output = '';
+            this.requests = 0; this.starts = new Set(); this.output = '';
             this.cancelled = new Set();     // how to answer every unfinished command as soon as a stop comes
             this.trusted = null;    // an output that is not plainly headphones, but the person says it is
-            engine.params.delete('record');     // this page never records
             engine.holdForKey = true;
             engine.setOutputPosition(0);
             engine.onStop = () => this.stopped();
             engine.onOutputChange = label => this.outputChanged(label);
         }
 
-        /** Trust belongs to one output. While starting, `start` looks at the output itself. */
+        /** A start has been accepted and has not been answered or stopped yet. */
+        get starting() { return this.starts.size > 0; }
+
+        /** Trust belongs to one output. Without names, any change of devices could be a change of output. */
         outputChanged(label) {
             this.output = label;
-            if (label !== this.trusted) this.trusted = null;
+            if (label !== this.trusted || (this.active && label === NO_NAME)) this.trusted = null;
             if (this.active && this.outputProblem()) this.stop(this.outputProblem());
         }
 
@@ -72,10 +74,15 @@
             if (cmd !== 'start' && cmd !== 'set') return Promise.reject(fail('unknown_command'));
             let settings; try { settings = this.check(args); } catch (error) { return Promise.reject(error); }
             if (settings.request !== undefined && settings.request !== this.request?.id) return Promise.reject(fail('stopped'));   // too late: Stop was pressed, or we gave up waiting
-            const epoch = this.epoch, job = this.queue.then(async () => {
-                if (epoch !== this.epoch) throw fail('stopped');
-                if (cmd === 'set') { await this.apply(settings); return this.state(); }
-                return this.start(settings, epoch);
+            const epoch = this.epoch, token = {};
+            if (cmd === 'start') { clearTimeout(this.request?.timer); this.request = null; this.starts.add(token); }     // the person has their answer
+            const job = this.queue.then(async () => {
+                try {
+                    if (epoch !== this.epoch) throw fail('stopped');
+                    if (cmd === 'start') return await this.start(settings, epoch);
+                    if (settings.output) this.trusted = this.output = await this.h.readOutputLabel();
+                    await this.apply(settings); return this.state();
+                } finally { this.starts.delete(token); }
             });
             this.queue = job.catch(() => {});
             // A stop answers at once, even while the browser is still showing its microphone question.
@@ -86,15 +93,17 @@
         }
 
         async start(settings, epoch) {
-            clearTimeout(this.request?.timer); this.request = null; this.starting = true;
-            try { return await this.open(settings, epoch); } finally { if (epoch === this.epoch) this.starting = false; }
-        }
-
-        async open(settings, epoch) {
             const h = this.h;
             await this.apply(settings);
             if (h.isRunning) return this.state();
             this.stopReason = null;
+            // On speakers Harmony hears itself. `output: 'headphones'` is the person saying what the browser cannot know.
+            // Names are hidden until the microphone has been allowed once; then the answer is for whatever turns up.
+            this.output = await h.readOutputLabel();
+            const hidden = this.output === NO_NAME;
+            if (settings.output) this.trusted = this.output;
+            if (epoch !== this.epoch) throw fail('stopped');
+            if (!hidden && this.outputProblem()) throw fail(this.outputProblem());
             // Without a tap the browser may leave this waiting for ever, so ask first and give up quickly.
             const context = window.Tone.getContext().rawContext;
             if (context.state !== 'running') {
@@ -106,10 +115,9 @@
             if (epoch !== this.epoch) { if (h.isRunning) h.stop(); throw fail('stopped'); }
             if (!h.isRunning) throw fail({ NotAllowedError: 'mic_denied', SecurityError: 'mic_denied', NotFoundError: 'no_microphone', NotReadableError: 'mic_busy' }[h.lastError?.name] || 'failed');
             if (h.audioContext.state !== 'running') { this.stopReason = 'needs_tap'; h.stop(); throw fail('needs_tap'); }
-            // On speakers Harmony hears itself. `output: 'headphones'` is the person saying what the browser cannot know.
             this.output = await h.readOutputLabel();
             if (epoch !== this.epoch) { if (h.isRunning) h.stop(); throw fail('stopped'); }
-            if (settings.output === 'headphones') this.trusted = this.output;
+            if (settings.output && hidden) this.trusted = this.output;
             const problem = this.outputProblem();
             if (problem) { h.stop(); throw fail(problem); }
             this.active = true;
@@ -125,7 +133,7 @@
 
         stop(reason = 'user') {
             this.withdraw();
-            this.epoch++; this.starting = false;
+            this.epoch++; this.starts.clear();
             this.stopReason = reason;
             for (const cancel of [...this.cancelled]) cancel();
             if (this.h.isRunning) this.lastKey = this.h.detectedKey && { key: { ...this.h.detectedKey }, heard: this.h.pitchClassHist.slice() };
@@ -174,8 +182,8 @@
             const m = event.data;
             if (event.source !== parent || event.origin !== origin || parent === window || !m || m.v !== VERSION || typeof m.cmd !== 'string') return;
             if (m.cmd !== 'get_state') control.onCommand?.(m.cmd);
-            try { post({ re: m.id, ok: true, state: await control.run(m.cmd, m.args) }); }
-            catch (error) { if (m.cmd === 'start' && !control.h.isRunning) control.onFail?.(error.code || 'failed'); post({ re: m.id, ok: false, error: error.code || 'failed', state: control.state() }); }
+            try { const state = await control.run(m.cmd, m.args); if (m.cmd === 'start') control.onStarted?.(); post({ re: m.id, ok: true, state }); }
+            catch (error) { if (m.cmd === 'start' && !control.h.isRunning && !control.starting) control.onFail?.(error.code || 'failed'); post({ re: m.id, ok: false, error: error.code || 'failed', state: control.state() }); }
         });
         post({ event: 'ready' });
     }

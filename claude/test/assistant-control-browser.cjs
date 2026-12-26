@@ -167,17 +167,44 @@ const tests = {
         await frame.locator('#sing').click(); await frame.waitForFunction(() => harmonySinger.isRunning);
         assert.equal((await page.evaluate(() => ask('get_state'))).state.output, 'headphones');
     },
-    async 'headphones: an output that changes while starting or idle does not undo what the person said'({ open }) {
+    async 'headphones: what the person said is about one output, also while starting'({ open }) {
         const { page, frame } = await open('');
         await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
         await frame.evaluate(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = async c => { await new Promise(r => setTimeout(r, 800)); return real(c); }; });
         const starting = page.evaluate(() => ask('start', { key: 'C', output: 'headphones' })); await wait(300);
         await frame.evaluate(() => { window.outputName = 'MacBook Pro Speakers'; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
-        assert.equal((await starting).ok, true);
-        await page.evaluate(() => ask('stop'));
+        assert.deepEqual([(await starting).error, await frame.evaluate(() => harmonySinger.isRunning)], ['needs_headphones', false], 'they spoke of the headphones that are gone');
+        // `set` says it too, while nothing runs.
+        assert.equal((await page.evaluate(() => ask('set', { output: 'headphones' }))).state.output, 'headphones'); assert.equal((await page.evaluate(() => ask('start', { key: 'C' }))).ok, true); await page.evaluate(() => ask('stop'));
         const queued = page.evaluate(() => ask('start', { key: 'C', output: 'headphones' }));
         await frame.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
         assert.equal((await queued).ok, true);
+        // A browser that hides the names: any change of devices may be a change of output, so ask again.
+        await frame.evaluate(() => { window.outputName = ''; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); }); await wait(200);
+        assert.equal((await page.evaluate(() => ask('start', { key: 'C', output: 'headphones' }))).ok, true);
+        await frame.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange'))); await wait(200);
+        assert.deepEqual(await page.evaluate(() => got.at(-1).reason), 'confirm_headphones');
+    },
+    async 'the address cannot start the microphone'({ open }) {
+        const { page, frame } = await open('autostart=1&record=1');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        const alone = await page.context().newPage(); await alone.goto(ORIGIN + '/assistant.html?autostart=1'); await wait(1500);
+        for (const f of [frame, alone]) assert.deepEqual(await f.evaluate(() => [harmonySinger.isRunning, !!harmonySinger.starting]), [false, false]);
+    },
+    async 'an accepted request is settled: no later timeout, and the button tells the truth'({ open }) {
+        const { page, frame } = await open('');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        await frame.evaluate(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.yes = []; navigator.mediaDevices.getUserMedia = async c => { await new Promise(r => yes.push(r)); return real(c); }; });
+        const sing = frame.locator('#sing'), text = () => frame.evaluate(() => [singLabel.textContent, document.getElementById('say').textContent]);
+        await sing.click(); await wait(300); await sing.click(); await wait(100); await sing.click(); await wait(8600);
+        assert.deepEqual(await text(), ['Stop', 'Starting…']); assert.equal(await page.evaluate(() => got.some(m => m.event === 'start_cancelled')), false);
+        // A bad command meanwhile is refused without a word about failing to start.
+        assert.equal((await page.evaluate(() => ask('start', { key: 'H' }))).error, 'unknown_key'); await wait(100); assert.deepEqual(await text(), ['Stop', 'Starting…']);
+        await frame.evaluate(() => yes.shift()()); await wait(800); await frame.evaluate(() => yes.shift()()); await frame.waitForFunction(() => harmonySinger.isRunning); await wait(200);
+        assert.equal((await text())[0], 'Stop'); assert.doesNotMatch((await text())[1], /could not|did not/);
+        // Voices that cannot be built end it, and the button goes back.
+        await frame.evaluate(() => { harmonySinger.createPitchShifters = async () => { throw new DOMException('test', 'NotAllowedError'); }; });
+        assert.equal((await page.evaluate(() => ask('start', { mode: 'choir' }))).error, 'could_not_change'); await wait(200); assert.equal((await text())[0], 'Sing');
     },
     async 'Sing then Stop before the assistant answers: the late answer is refused'({ open }) {
         const { page, frame } = await open('input=tone&freq=220');

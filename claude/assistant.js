@@ -18,6 +18,7 @@ window.addEventListener('DOMContentLoaded', () => {
     connect(control);
     control.onFail = code => { if (code !== 'stopped') problem = PROBLEMS[code] || PROBLEMS.failed; render(); };
     control.onCommand = () => { problem = ''; };
+    control.onStarted = () => { problem = ''; };
     const busy = () => h.isRunning || control.starting || !!control.request;
     const tell = control.emit;
     control.emit = message => { if (message.event === 'stopped') problem = PROBLEMS[message.reason] || ''; tell(message); render(); };

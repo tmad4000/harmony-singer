@@ -11,6 +11,8 @@ Serve this directory from the **same origin** as the assistant and embed the pag
 
 A page can only be driven by the page that embeds it, from the same origin. Everything else is ignored.
 
+On the way in, `?autostart`, `?record` and `?aecUrl` are ignored: this page starts only when it is told to.
+
 ## Messages
 
 | Direction | Message |
@@ -27,7 +29,7 @@ A page can only be driven by the page that embeds it, from the same origin. Ever
 | `scale` | `major`, `minor` |
 | `mode` | `thirds`, `fifths`, `sixths`, `octaves`, `choir`, `barbershop`, `gospel`, `close` |
 | `position` | `above`, `below`, `both` |
-| `output` | `headphones` only. Say it when the person has said they wear headphones: it answers `needs_headphones` and `confirm_headphones`, until the output changes |
+| `output` | `headphones` only. Say it when the person has said they wear headphones: it answers `needs_headphones` and `confirm_headphones`, for the output in use at that moment |
 | `request` | the number from `start_requested`, on the `start` that answers it |
 | `resume` | `true` on `start` only: go on with the key found before the last stop, for a pause of one command |
 
@@ -49,7 +51,8 @@ person presses Stop first, or nobody answers for 8 seconds, it sends `start_canc
 carries that `request` with `stopped`. Stop always works at once.
 
 With `key: auto` Harmony is silent until it has heard enough to know the key. It does not guess
-from one long note: it waits for three different notes, or about ten seconds of singing.
+from one long note: it waits for three different notes, or about ten seconds of singing. The person hears their own
+voice from the start.
 
 The assistant must release its own microphone (stop the track, not just disable it) before `start`, and may take it back
 after a `stopped` event, a failed `start`, or the answer to `stop`. The microphone is already released at that point,
