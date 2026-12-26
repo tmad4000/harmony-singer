@@ -15,12 +15,26 @@ const sing = async (frame, notes = [293.66, 329.63, 369.99, 392, 440, 493.88, 55
     for (const f of notes) { await frame.evaluate(f => harmonySinger.setTestFrequency(f), f); await wait(450); } };
 const sounding = frame => frame.evaluate(() => Object.entries(harmonySinger.gains).filter(([, g]) => g.gain.value > 0).map(([k]) => k));
 
+// Stand-ins for recorded vowels: 3.4 s of a buzzing tone, one file per note.
+const vowel = midi => { const rate = 24000, n = Math.round(rate * 3.4), b = Buffer.alloc(44 + n * 2), f = 440 * 2 ** ((midi - 69) / 12);
+    b.write('RIFF'); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); [[16, 4], [1, 2], [1, 2], [rate, 4], [rate * 2, 4], [2, 2], [16, 2]].reduce((at, [v, size]) => size === 4 ? b.writeUInt32LE(v, at) : b.writeUInt16LE(v, at), 16);
+    b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(6000 * [1, 2, 3, 4].reduce((sum, k) => sum + Math.sin(2 * Math.PI * f * k * i / rate) / k, 0)), 44 + i * 2);
+    return b; };
+const VOICES = { '/voices/singers.json': JSON.stringify({ alex: { label: 'Alex', notes: { E3: 'E3.wav', A3: 'A3.wav', 'C#4': 'Cs4.wav' } }, gone: { label: 'Gone', notes: { E3: 'missing.wav' } } }),
+    '/voices/E3.wav': vowel(52), '/voices/A3.wav': vowel(57), '/voices/Cs4.wav': vowel(61), '/voices/foreign.json': JSON.stringify({ alex: { label: 'Alex', notes: { E3: 'https://other.test/E3.wav' } } }) };
+/** Level and strongest pitch of what the singer sings right now. */
+const heardFrom = frame => frame.evaluate(() => { const a = harmonySinger.instTap, d = new Float32Array(a.fftSize), rate = a.context.sampleRate; a.getFloatTimeDomainData(d);
+    const r = []; for (let L = Math.floor(rate / 500); L < rate / 90; L++) { let sum = 0; for (let i = 0; i < 2048; i++) sum += d[i] * d[i + L]; r[L] = sum; }
+    const top = Math.max(...r.filter(Number.isFinite)); let lag = r.findIndex(v => v > top * 0.9); while (r[lag + 1] > r[lag]) lag++;       // the first strong peak, not a multiple of it
+    return { rms: Math.hypot(...d) / Math.sqrt(d.length), midi: lag > 0 ? 69 + 12 * Math.log2(rate / lag / 440) : null }; });
+
 const tests = {
     async 'start, change and stop, with an answer each time'({ open }) {
         const { page, frame } = await open('input=tone&freq=220');
         const ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
         const started = await ask('start', { key: 'Eb', scale: 'minor', mode: 'thirds', position: 'above' });
-        assert.deepEqual([started.ok, started.state], [true, { running: true, waitingForKey: false, keySource: 'set', key: 'E\u266D', scale: 'minor', mode: 'thirds', position: 'above', output: 'headphones' }]);
+        assert.deepEqual([started.ok, started.state], [true, { running: true, waitingForKey: false, keySource: 'set', key: 'E\u266D', scale: 'minor', mode: 'thirds', position: 'above', singer: 'you', output: 'headphones' }]);
         await wait(600); assert.deepEqual(await sounding(frame), ['upper']);
         const set = await ask('set', { mode: 'choir' });
         assert.equal(set.state.mode, 'choir');
@@ -275,6 +289,79 @@ const tests = {
         await frame.locator('#sing').click();
         await frame.waitForFunction(() => harmonySinger.isRunning, null, { timeout: 8000 });
     },
+    async 'a singer sings the harmony, for as long as the note is held, in their own range'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/singers.json');
+        const ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        assert.deepEqual(await frame.locator('#singerPick option').allTextContents(), ['your voice', 'Alex', 'Gone']);
+        const s = await ask('start', { key: 'C', mode: 'thirds', position: 'above', singer: 'alex' });
+        assert.deepEqual([s.ok, s.state.singer], [true, 'alex']);
+        await wait(900); assert.deepEqual(await sounding(frame), [], 'no shifted copy of the person');
+        let low = 1; for (let i = 0; i < 25; i++) { await wait(200); const h = await heardFrom(frame); low = Math.min(low, h.rms); assert.ok(Math.abs(h.midi - 60) < 0.4, `C4, got ${h.midi}`); }
+        assert.ok(low > 0.03, `held past the end of the recording, lowest level ${low}`);
+        await frame.evaluate(() => harmonySinger.setTestFrequency(246.94)); await wait(700);
+        const next = await heardFrom(frame); assert.ok(Math.abs(next.midi - 62) < 0.4, `D4, got ${next.midi}`);
+        await ask('set', { mode: 'octaves', position: 'below' }); await wait(700);                      // B2 is too low for Alex
+        const folded = await heardFrom(frame); assert.ok(Math.abs(folded.midi - 59) < 0.4, `B3, got ${folded.midi}`);
+        const back = await ask('set', { singer: 'you', mode: 'thirds', position: 'above' }); assert.equal(back.state.singer, 'you'); await wait(600);
+        assert.deepEqual(await sounding(frame), ['upper']); assert.ok((await heardFrom(frame)).rms < 0.001, 'Alex is quiet');
+        await frame.locator('#singerPick').selectOption('alex'); await wait(900); assert.ok((await heardFrom(frame)).rms > 0.03);
+        await ask('stop'); assert.equal((await ask('start', { key: 'C' })).state.singer, 'alex'); await wait(900); assert.ok((await heardFrom(frame)).rms > 0.03, 'and again after a stop');
+    },
+    async 'a singer that cannot be loaded changes nothing; a list from elsewhere is ignored'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/singers.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        const before = (await ask('start', { key: 'D' })).state;
+        assert.deepEqual([(await ask('set', { singer: 'bob' })).error, (await ask('set', { singer: 'constructor' })).error], ['unknown_singer', 'unknown_singer']);
+        const gone = await ask('set', { singer: 'gone', key: 'E', mode: 'choir' }); assert.deepEqual([gone.error, gone.state], ['singer_unavailable', before]);
+        await wait(300); assert.deepEqual(await sounding(frame), ['upper']);
+        for (const list of ['https://other.test/voices/singers.json', '/voices/foreign.json', '/voices/none.json']) {
+            const other = await open(`input=tone&freq=220&singers=${encodeURIComponent(list)}`);
+            assert.equal(await other.frame.locator('#singerRow').isVisible(), false, list); assert.equal((await other.page.evaluate(() => ask('start', { singer: 'alex' }))).error, 'unknown_singer');
+        }
+    },
+    async 'slow recordings are refused in time and never take over later; a list that failed is asked for again'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/late.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        assert.equal((await ask('start', { key: 'D', singer: 'alex' })).error, 'unknown_singer');
+        VOICES['/voices/late.json'] = VOICES['/voices/singers.json'];
+        await frame.waitForFunction(() => harmonySinger.singers.alex, null, { timeout: 15000 }); assert.equal(await frame.locator('#singerRow').isVisible(), true);
+        await ask('start', { key: 'D' });
+        await frame.evaluate(() => { const get = fetch; window.slow = 12000; window.fetch = (u, o) => Promise.race([new Promise(r => setTimeout(r, slow)).then(() => get(u)), new Promise((_, no) => o?.signal?.addEventListener('abort', () => no(o.signal.reason)))]); });
+        const began = Date.now(), late = await ask('set', { singer: 'alex' }); assert.equal(late.error, 'singer_unavailable'); assert.ok(Date.now() - began < 11500);
+        assert.equal((await ask('set', { mode: 'fifths' })).ok, true); await wait(3000); assert.equal((await ask('get_state')).state.singer, 'you');
+        await frame.evaluate(() => { slow = 0; }); assert.equal((await ask('set', { singer: 'alex' })).state.singer, 'alex');
+    },
+    async 'a stopped download holds nothing up; a list or recording that redirects is refused'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/singers.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        await frame.evaluate(() => { window.options = []; const get = fetch; window.fetch = (u, o) => { if (!/voices/.test(u)) return get(u, o); options.push(o); return new Promise((_, no) => o.signal.addEventListener('abort', () => no(o.signal.reason))); }; });
+        const stuck = page.evaluate(() => ask('start', { key: 'C', singer: 'alex' })); await wait(300);
+        assert.equal((await ask('stop')).ok, true); assert.equal((await stuck).error, 'stopped');
+        const began = Date.now(), next = await ask('start', { key: 'C' });
+        assert.deepEqual([next.ok, next.state.singer], [true, 'you']); assert.ok(Date.now() - began < 3000, `the next song waited ${Date.now() - began} ms`);
+        assert.ok(await frame.evaluate(() => options.length > 0 && options.every(o => o.redirect === 'error')));
+    },
+    async 'changing only the position moves the note a singer is holding'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&singers=/voices/singers.json'), ask = (cmd, args) => page.evaluate(([c, a]) => ask(c, a), [cmd, args]);
+        await ask('start', { key: 'C', mode: 'thirds', position: 'above', singer: 'alex' }); await wait(1200);
+        assert.ok(Math.abs((await heardFrom(frame)).midi - 60) < 0.4);
+        await ask('set', { position: 'below' }); await wait(700);
+        const below = await heardFrom(frame); assert.ok(Math.abs(below.midi - 53) < 0.4, `F3, got ${below.midi}`);
+    },
+    async 'the held note has no seam, whatever its pitch'({ open }) {
+        const { frame } = await open('input=tone&freq=220');
+        const levels = await frame.evaluate(() => [82, 110, 147, 196, 220, 311, 466, 659].map(f => {
+            const rate = 48000, x = Float32Array.from({ length: rate * 5 }, (_, i) => Math.sin(2 * Math.PI * f * i / rate)), { from, to } = HarmonySingers.seamless({ sampleRate: rate, length: x.length, numberOfChannels: 1, getChannelData: () => x });
+            const a = Math.round(from * rate), b = Math.round(to * rate), out = [];
+            for (let i = b - rate / 2 - 1920; i < b + 1920; i += 960) { let e = 0; for (let k = i; k < i + 1920; k++) e += (k < b ? x[k] : x[a + k - b]) ** 2; out.push(10 * Math.log10(e / 1920 * 2)); }
+            return [f, Math.min(...out), Math.max(...out)]; }));
+        for (const [f, low, high] of levels) assert.ok(low > -0.6 && high < 0.6, `${f} Hz: ${low.toFixed(1)} to ${high.toFixed(1)} dB`);
+    },
+    async 'Stop while a singer is still downloading opens no microphone afterwards'({ open }) {
+        const { page, frame } = await open('singers=/voices/singers.json');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        await frame.evaluate(() => { const get = fetch; window.fetch = async (...a) => { await new Promise(r => setTimeout(r, 500)); return get(...a); }; window.asked = 0; navigator.mediaDevices.getUserMedia = async () => { asked++; throw new DOMException('no', 'NotAllowedError'); }; });
+        const r = await page.evaluate(() => { const s = ask('start', { singer: 'alex', key: 'D' }); return new Promise(r => setTimeout(r, 200)).then(() => ask('stop')).then(() => s); });
+        assert.equal(r.error, 'stopped'); await wait(1500);
+        assert.deepEqual(await frame.evaluate(() => [asked, harmonyControl.state().singer]), [0, 'you']);
+    },
     async 'nothing is loaded from, or sent to, anywhere else; nothing is recorded or stored'({ open, requests }) {
         const { page, frame } = await open('input=tone&freq=220');
         await page.evaluate(() => ask('start', { key: 'C', mode: 'choir' })); await wait(1500); await page.evaluate(() => ask('stop'));
@@ -295,6 +382,7 @@ const tests = {
                 const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 400, height: 640 }, colorScheme: process.env.SHOTS_DARK ? 'dark' : 'light' }); contexts.push(context);
                 context.on('request', r => requests.push(r.url()));
                 await context.route('**/*', route => { const u = new URL(route.request().url()), file = path.join(ROOT, u.pathname);
+                    if (u.origin === ORIGIN && VOICES[u.pathname]) return route.fulfill({ contentType: u.pathname.endsWith('.json') ? 'application/json' : 'audio/wav', body: VOICES[u.pathname] });
                     if (u.pathname === '/host') return route.fulfill({ contentType: 'text/html', body: HOST });
                     return u.origin === ORIGIN && fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort(); });
                 await context.addInitScript(() => { window.outputName = 'Test Headphones'; if (navigator.mediaDevices) navigator.mediaDevices.enumerateDevices = async () => [{ kind: 'audiooutput', deviceId: 'default', label: window.outputName }]; });

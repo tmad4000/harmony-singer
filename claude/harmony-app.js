@@ -455,6 +455,7 @@ class HarmonySinger {
         this.backing =['voice', 'piano', 'pad', 'voice+piano'].includes(this.params.get('backing')) ? this.params.get('backing') : 'voice';
         this.backingStyle = this.params.get('backingStyle') === 'chords' ? 'chords' : 'voices';
         this.instruments = {};        // kind -> Tone instrument
+        this.singers = {};            // name -> singing-voice.js Singer, each also a `backing`
         this.instGain = null;
         this.instTap = null;
         this.instNotes = [];          // midi notes currently held by the instrument
@@ -756,6 +757,7 @@ class HarmonySinger {
             btn.setAttribute('aria-pressed', String(btn.dataset.position === position));
         });
         this.updateGains();
+        if (this.isRunning && this.stableMidi !== null && this.voicePresent) this.updateInstrumentNotes(this.stableMidi);   // also for the note being held
         this.logEvent('position', { position });
         return true;
     }
@@ -815,11 +817,12 @@ class HarmonySinger {
     }
 
     instrumentKind() {
+        if (Object.hasOwn(this.singers, this.backing)) return this.backing;
         return this.backing === 'pad' ? 'pad' : (this.backing === 'piano' || this.backing === 'voice+piano') ? 'piano' : null;
     }
 
     async setBacking(value) {
-        if (!['voice', 'piano', 'pad', 'voice+piano'].includes(value)) return;
+        if (!['voice', 'piano', 'pad', 'voice+piano'].includes(value) && !Object.hasOwn(this.singers, value)) return;
         const prevKind = this.instrumentKind();
         this.backing = value;
         const sel = document.getElementById('backingSelect');
@@ -853,14 +856,20 @@ class HarmonySinger {
         if (!kind) { el.textContent = 'Harmonies are pitch-shifted copies of your voice.'; return; }
         const what = this.backingStyle === 'chords' ? 'in-key chords under your melody' : 'the harmony voices';
         const held = this.instNotes.length ? ` · playing ${this.instNotes.map(midiToName).join(' ')}${this.currentChord ? ' = ' + this.currentChord.name : ''}` : '';
-        el.textContent = `${kind === 'pad' ? 'Pad' : 'Piano'} plays ${what}${this.backing === 'voice+piano' ? ', plus your shifted voice' : ''}${held}`;
+        el.textContent = `${this.singers[kind]?.label || (kind === 'pad' ? 'Pad' : 'Piano')} plays ${what}${this.backing === 'voice+piano' ? ', plus your shifted voice' : ''}${held}`;
     }
 
     async ensureInstrument(kind, checkCurrent = () => {}) {
         if (this.instruments[kind]) return this.instruments[kind];
         let inst, filt;
         try {
-        if (kind === 'piano') {
+        if (Object.hasOwn(this.singers, kind)) {
+            const context = this.audioContext;
+            await this.singers[kind].load(context);
+            checkCurrent();
+            if (context !== this.audioContext || !this.instGain) return null;    // stopped meanwhile
+            inst = this.singers[kind].create(context);
+        } else if (kind === 'piano') {
             inst = new Tone.Sampler({ urls: PIANO_URLS, baseUrl: PIANO_BASE_URL, release: 1.2, attack: 0.005 });
             await Tone.loaded();
             checkCurrent();
@@ -872,7 +881,7 @@ class HarmonySinger {
             });
             inst.volume.value = -10;
         }
-        filt = new Tone.Filter({ type: 'lowpass', frequency: kind === 'pad' ? 1800 : 6000, rolloff: -12 });
+        filt = new Tone.Filter({ type: 'lowpass', frequency: kind === 'pad' ? 1800 : kind === 'piano' ? 6000 : 11000, rolloff: -12 });
         inst.connect(filt);
         filt.connect(this.instGain);
         this.instruments[kind] = inst;
@@ -907,8 +916,9 @@ class HarmonySinger {
                 return true;
             }).map(v => this.voiceTargets[v]).filter(m => m !== undefined && m !== inputMidi || this.currentMode === 'unison');
         }
-        notes = Array.from(new Set(notes)).sort((a, b) => a - b);
         const inst = this.instruments[kind];
+        if (inst.inRange) notes = notes.map(m => inst.inRange(m));
+        notes = Array.from(new Set(notes)).sort((a, b) => a - b);
         const now = Tone.now();
         const off = this.instNotes.filter(n => !notes.includes(n));
         const on = notes.filter(n => !this.instNotes.includes(n) || force);

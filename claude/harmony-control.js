@@ -52,6 +52,7 @@
                 if (name === 'key') { out.key = window.HarmonyTheory.normalizeKeyRoot(value); if (!out.key) throw fail('unknown_key'); }
                 else if (name === 'resume') { if (typeof value !== 'boolean') throw fail('unknown_resume'); out.resume = value; }
                 else if (name === 'request') { if (!Number.isInteger(value)) throw fail('unknown_request'); out.request = value; }
+                else if (name === 'singer') { if (value !== 'you' && !Object.hasOwn(this.h.singers, value)) throw fail('unknown_singer'); out.singer = value; }
                 else if (!Object.hasOwn(CHOICES, name)) throw fail('unknown_setting');
                 else if (!CHOICES[name].includes(value)) throw fail('unknown_' + name);
                 else out[name] = value;
@@ -59,8 +60,21 @@
             return out;
         }
 
-        async apply(s) {
+        singer() { return Object.hasOwn(this.h.singers, this.h.backing) ? this.h.backing : 'you'; }
+
+        /** A stop ends the wait at once, so whatever is asked next does not queue behind it. */
+        async untilStopped(work) {
+            let cancel; const stopped = new Promise((_, reject) => { cancel = () => reject(fail('stopped')); }); this.cancelled.add(cancel);
+            try { return await Promise.race([work, stopped]); } finally { this.cancelled.delete(cancel); }
+        }
+
+        async apply(s, epoch = this.epoch) {
             const h = this.h;
+            if (s.singer && s.singer !== this.singer()) {       // first, because it can fail: then nothing has changed
+                if (s.singer !== 'you') await this.untilStopped(h.singers[s.singer].load(window.Tone.getContext().rawContext).catch(() => { throw fail('singer_unavailable'); }));
+                if (epoch !== this.epoch) throw fail('stopped');
+                await h.setBacking(s.singer === 'you' ? 'voice' : s.singer);
+            }
             if (s.scale) h.setScale(s.scale);
             if (s.key) h.setKey(s.key);
             if (s.position) h.setPosition(s.position);
@@ -81,7 +95,7 @@
                     if (epoch !== this.epoch) throw fail('stopped');
                     if (cmd === 'start') return await this.start(settings, epoch);
                     if (settings.output) this.trusted = this.output = await this.h.readOutputLabel();
-                    await this.apply(settings); return this.state();
+                    await this.apply(settings, epoch); return this.state();
                 } finally { this.starts.delete(token); }
             });
             this.queue = job.catch(() => {});
@@ -94,7 +108,7 @@
 
         async start(settings, epoch) {
             const h = this.h;
-            await this.apply(settings);
+            await this.apply(settings, epoch);
             if (h.isRunning) return this.state();
             this.stopReason = null;
             // On speakers Harmony hears itself. `output: 'headphones'` is the person saying what the browser cannot know.
@@ -169,7 +183,7 @@
             return {
                 running: h.isRunning, waitingForKey: waiting, keySource: auto ? 'auto' : 'set',
                 key: waiting ? null : window.HarmonyTheory.keyDisplayName(k.root, k.type).replace(/ .*/, ''),
-                scale: h.currentScale, mode: h.currentMode, position: h.harmonyPosition,
+                scale: h.currentScale, mode: h.currentMode, position: h.harmonyPosition, singer: this.singer(),
                 output: this.trusted !== null && this.output === this.trusted ? 'headphones' : window.HarmonyTheory.outputKind(this.output)
             };
         }
