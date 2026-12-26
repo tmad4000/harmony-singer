@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8"><title>Microphone handover prototype</title>
+<style>body{font:16px/1.5 system-ui;margin:24px}iframe{width:390px;height:700px;border:1px solid #999}button{font:inherit;margin-right:8px}</style>
+<h1>Microphone handover prototype</h1>
+<p>A stand-in voice assistant and Harmony take turns with one microphone. Driven by <code>measure.cjs</code>; the buttons are for trying it by hand with headphones.</p>
+<p><button id="toHarmony">Give the mic to Harmony</button><button id="toAssistant">Take it back</button> <output id="out"></output></p>
+<iframe id="harmony" allow="microphone; autoplay"></iframe>
+<script>
+'use strict';
+// The assistant side copies what a realtime voice app does: one processed mic track on a WebRTC sender,
+// swapped with replaceTrack so the call is never renegotiated. A loopback peer stands in for the server.
+const ASSISTANT_MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const params = new URLSearchParams(location.search);
+const frame = document.getElementById('harmony');
+frame.src = '../../index.html?debug=0&speaker=0&check=0&key=A&scale=major&mode=thirds&' + (params.get('harmony') || '');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const now = () => performance.now();
+
+class Assistant {
+    async connect() {
+        this.a = new RTCPeerConnection(); this.b = new RTCPeerConnection();
+        this.a.onicecandidate = e => this.b.addIceCandidate(e.candidate); this.b.onicecandidate = e => this.a.addIceCandidate(e.candidate);
+        const heard = new Promise(r => { this.b.ontrack = e => r(e.streams[0] || new MediaStream([e.track])); });
+        await this.openMic();
+        this.sender = this.a.addTrack(this.track, this.stream);
+        await this.a.setLocalDescription(); await this.b.setRemoteDescription(this.a.localDescription);
+        await this.b.setLocalDescription(); await this.a.setRemoteDescription(this.b.localDescription);
+        const stream = await heard;
+        // Chrome only pulls audio from a remote stream that is attached to a media element.
+        this.sink = new Audio(); this.sink.muted = true; this.sink.srcObject = stream; this.sink.play().catch(() => {});
+        this.ctx = new AudioContext(); await this.ctx.resume();
+        this.meter = this.ctx.createAnalyser(); this.meter.fftSize = 256;
+        this.ctx.createMediaStreamSource(stream).connect(this.meter);
+    }
+    async openMic() { this.stream = await navigator.mediaDevices.getUserMedia({ audio: ASSISTANT_MIC }); [this.track] = this.stream.getAudioTracks(); }
+    level() { return rms(this.meter); }
+    async release() { this.track.stop(); await this.sender.replaceTrack(null); }
+    async take() { await this.openMic(); await this.sender.replaceTrack(this.track); }
+}
+const rms = node => { const b = new Float32Array(node.fftSize); node.getFloatTimeDomainData(b); return Math.sqrt(b.reduce((n, v) => n + v * v, 0) / b.length); };
+async function until(test, limit = 8000) { const end = now() + limit; while (now() < end) { if (test()) return now(); await sleep(4); } return null; }
+
+const assistant = new Assistant();
+const singer = () => frame.contentWindow.harmonySinger;
+async function ready() { await until(() => singer()?.start && frame.contentDocument.readyState === 'complete', 20000); await assistant.connect(); await until(() => assistant.level() > 0.002, params.has('real') ? 1500 : 8000); }
+
+/** Assistant -> Harmony. All times are ms after the assistant is told to let go. */
+async function toHarmony() {
+    const h = singer(), t0 = now(), hearing = assistant.level() > 0.002;
+    h.dryVolume = 0;                                  // listen for the harmony only, not the singer's own voice
+    await assistant.release(); const released = now() - t0, quiet = hearing ? until(() => assistant.level() < 0.002) : null;
+    await h.start(); const running = now() - t0;
+    if (!h.isRunning) return { error: h.lastError?.name + ': ' + h.lastError?.message };
+    const sound = params.has('real') ? null : await until(() => h.outTap && rms(h.outTap) > 0.003);
+    return { released, running, sound: sound && sound - t0, quiet: hearing ? (await quiet) - t0 : null,
+        mic: h.mediaStream?.getAudioTracks()[0].getSettings(), baseLatency: h.audioContext.baseLatency, outputLatency: h.audioContext.outputLatency };
+}
+/** Harmony -> assistant, until the far end of the call hears the singer again. */
+async function toAssistant() {
+    const h = singer(), t0 = now(), old = h.mediaStream?.getAudioTracks()[0];
+    h.stop(); const stopped = now() - t0, ended = !old || old.readyState === 'ended';
+    await assistant.take(); const attached = now() - t0;
+    const heard = await until(() => assistant.level() > (params.has('real') ? 1e-5 : 0.002));
+    return { stopped, harmonyMicEnded: ended, attached, heard: heard && heard - t0 };
+}
+const show = v => { document.getElementById('out').textContent = JSON.stringify(v); };
+document.getElementById('toHarmony').onclick = () => toHarmony().then(show);
+document.getElementById('toAssistant').onclick = () => toAssistant().then(show);
+window.prototypeReady = ready();
+</script>
