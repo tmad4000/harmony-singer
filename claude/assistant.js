@@ -3,7 +3,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     'use strict';
     const $ = id => document.getElementById(id), h = window.harmonySinger, { HarmonyControl, connect } = window.HarmonyControlLayer;
     const query = new URLSearchParams(location.search);
-    const wanted = query.get('singers'), offer = () => { for (const [name, { label }] of Object.entries(h.singers)) $('singerPick').add(new Option(label, name)); $('singerRow').hidden = !Object.keys(h.singers).length; };
+    const wanted = query.get('singers'), offer = () => { for (const [name, { label }] of Object.entries(h.singers)) $('singerPick').add(new Option(label, name)); };
     const fetchSingers = async (tries = 6) => { try { h.singers = await window.HarmonySingers.loadSingers(wanted); offer(); } catch (error) { console.warn('No singers:', error.message); if (tries > 1) setTimeout(fetchSingers, 10_000, tries - 1); } };
     if (wanted) await fetchSingers();
     const control = new HarmonyControl(h), chips = [...document.querySelectorAll('.chips button')];

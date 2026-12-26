@@ -30,7 +30,7 @@ this page starts only when it is told to, and plays only the harmony.
 | `scale` | `major`, `minor` |
 | `mode` | `thirds`, `fifths`, `sixths`, `octaves`, `choir`, `barbershop`, `gospel`, `close` |
 | `position` | `above`, `below`, `both` |
-| `singer` | `you` (your own voice, shifted), or a singer's name, see below |
+| `singer` | `you` (your own voice, shifted), `sisters`, `brothers`, `mixed`, `kids`, or a recorded singer's name, see below |
 | `output` | `headphones` only. Say it when the person has said they wear headphones: it answers `needs_headphones` and `confirm_headphones`, for the output in use at that moment |
 | `request` | the number from `start_requested`, on the `start` that answers it |
 | `resume` | `true` on `start` only: go on with the key found before the last stop, for a pause of one command |
@@ -63,7 +63,12 @@ the microphone for a moment. Harmony closes it again at once and does not sing.
 
 ## Singers
 
-Instead of shifted copies of the person's own voice, someone else can sing the harmony. Give the page a list, on the same
+`sisters`, `brothers`, `mixed` (men and women) and `kids` are still the person's own voice and words, made smaller or
+larger so that it sounds like somebody else. After about a second of singing each of them moves by an octave if that is
+more comfortable for them. `position: above` still stays above the person, and `below` stays below. The state does not
+report the octave.
+
+Somebody else can also sing the harmony, from recordings. Give the page a list, on the same
 origin, of recorded vowels: `assistant.html?singers=/voices/singers.json`.
 
 ```json
@@ -74,4 +79,4 @@ origin, of recorded vowels: `assistant.html?singers=/voices/singers.json`.
 - Notes are held by repeating the steady part (from 1.5 s to 0.6 s before the end). Under about 3 seconds it does not repeat.
 - Harmony notes outside the recorded range move by octaves.
 - A singer holds one vowel; there are no words. Only use a voice you may use.
-- `singer_unavailable`: the recordings did not load. Nothing was changed. Without a usable list, only `you` exists.
+- `singer_unavailable`: the recordings did not load. Nothing was changed. Without a usable list, these names do not exist.
