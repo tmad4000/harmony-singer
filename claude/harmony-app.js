@@ -147,7 +147,10 @@ class NoteTracker {
     startOver() { this.fresh = true; this.average = null; this.jumps = 0; this.recent = []; }
     forget() { this.cycle = []; this.candidate = null; this.heard = 0; }
     /** No voice this frame. */
-    rest() { this.forget(); if (++this.silent >= this.gapFrames) this.startOver(); }
+    rest() {
+        if (++this.silent >= 3) this.forget();          // the reader often drops a frame or two: that is not a new note
+        if (this.silent >= this.gapFrames) this.startOver();
+    }
     arrive(note) { this.note = note; this.fresh = false; this.forget(); return note; }
     /** How far a full cycle of readings swings, and whether it comes back, as vibrato does and a step does not. */
     swing(readings) {

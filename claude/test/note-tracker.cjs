@@ -71,6 +71,20 @@ for (const [what, share, most] of [
     ['quick half steps after wide vibrato', missed(UP, 0.2, { before: 0.9 }), 0.05], ['half steps sung 20 cents flat', missed(UP, 0.25, { flat: 0.2 }), 0.08], ['flat with vibrato, and a third of the readings missing', missed([1], 1.2, { flat: 0.3, vibrato: 0.3, dropped: 0.3 }), 0.02],
     ['half-step trill, 6 a second', missed(trill(1), 1 / 6), 0.03], ['whole-tone trill, 6 a second', missed(trill(2), 1 / 6), 0.05]
 ]) { if (process.env.SHOW) console.log(what, (100 * share).toFixed(1) + '%'); assert.ok(share <= most, `${what}: ${(100 * share).toFixed(1)}% missed`); }
+// One half step sung 40 cents flat while the pitch reader drops frames, regularly or at random: it arrives, and does not stick.
+for (const [every, loss] of [[5, 0], [7, 0], [0, 0.3]]) {
+    let late = 0; const RUNS = 200;
+    for (let run = 0; run < RUNS; run++) {
+        const t = new NoteTracker(); let arrived = false, frame = 0;
+        for (let x = -1; x < 1.5; x += 0.033) {
+            if ((every && ++frame % every === 0) || random() < loss) { t.rest(); continue; }
+            if (t.update((x < 0 ? 60 : 60.6) + wobble()) === 61 && x >= 0) arrived = true;
+        }
+        if (!arrived) late++;
+    }
+    if (process.env.SHOW) console.log(`40 cents flat, frames dropped ${every ? 'every ' + every : 'at random'}: ${(100 * late / RUNS).toFixed(1)}% stuck`);
+    assert.ok(late / RUNS <= 0.05, `${late} of ${RUNS} stuck: ${JSON.stringify({ every, loss })}`);
+}
 // Wide vibrato, on average over every phase and speed: changes in 4 seconds. Half-way between two notes there is no right
 // answer, and it still moves; following every reading, as Harmony used to, changes 3, 9, 24 and 33 times.
 for (const [off, vibrato, most] of [[0, 1, 2], [0.2, 0.8, 1], [0.4, 0.5, 2], [0.5, 0.5, 6]]) {
