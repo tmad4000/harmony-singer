@@ -6,7 +6,7 @@ const { chromium, chromePath } = require('./lib/browser.cjs');
 const ROOT = path.resolve(__dirname, '..'), ORIGIN = 'https://assistant.test', OTHER = 'https://other.test';
 const HOST = `<!doctype html><title>host</title><body><script>
   window.got = []; let n = 0; const waiting = new Map();
-  addEventListener('message', e => { if (e.data.event === 'start_requested' && !window.refuse) ask('start', e.data.args); if (e.data.event === 'ready' && location.search.includes('auto=1')) window.first = ask('start', { key: 'C' }); got.push({ origin: e.origin, ...e.data }); waiting.get(e.data.re)?.(e.data); });
+  addEventListener('message', e => { if (e.data.event === 'start_requested') { window.asked = e.data.args; if (!window.refuse) ask('start', e.data.args); } if (e.data.event === 'ready' && location.search.includes('auto=1')) window.first = ask('start', { key: 'C' }); got.push({ origin: e.origin, ...e.data }); waiting.get(e.data.re)?.(e.data); });
   window.ask = (cmd, args) => new Promise(r => { const id = ++n; waiting.set(id, r); frames[0].postMessage({ v: 1, id, cmd, args }, '*'); });
   const f = document.createElement('iframe'); f.allow = 'microphone; autoplay'; f.width = 380; f.height = 620; f.src = new URLSearchParams(location.search).get('src'); document.body.append(f);
 </script>`;
@@ -55,6 +55,8 @@ const tests = {
         await page.evaluate(() => ask('stop'));
         const resumed = await page.evaluate(() => ask('start', { resume: true }));
         assert.deepEqual([resumed.state.key, resumed.state.waitingForKey], ['D', false]);
+        await frame.evaluate(() => harmonySinger.setTestFrequency(277.18)); await wait(1500);     // one held note, and not the key's own
+        assert.equal((await page.evaluate(() => ask('get_state'))).state.key, 'D', 'the notes sung before the pause still count');
         await page.evaluate(() => ask('stop'));
         const fresh = await page.evaluate(() => ask('start'));
         assert.deepEqual([fresh.state.key, fresh.state.waitingForKey], [null, true]);
@@ -139,7 +141,7 @@ const tests = {
     },
     async 'headphones: refuses on speakers, believes the person, stops when they are unplugged'({ open }) {
         const { page, frame } = await open('input=tone&freq=220');
-        const plug = label => frame.evaluate(l => { harmonySinger.readOutputLabel = async () => l; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); }, label);
+        const plug = label => frame.evaluate(l => { window.outputName = l; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); }, label);
         await plug('MacBook Pro Speakers (Built-in)');
         const refused = await page.evaluate(() => ask('start', { key: 'C' }));
         assert.deepEqual([refused.ok, refused.error, refused.state.running], [false, 'needs_headphones', false]);
@@ -150,6 +152,70 @@ const tests = {
         assert.deepEqual(await frame.evaluate(() => [harmonySinger.isRunning, harmonySinger.speakerMode]), [false, false]);
         assert.equal(await page.evaluate(() => got.filter(m => m.event === 'stopped').at(-1).reason), 'needs_headphones');
         await frame.locator('#sing').click(); await frame.waitForFunction(() => harmonySinger.isRunning);
+        // The person vouched for that one output. After any other output it has to be asked again.
+        await plug('Test Headphones'); await wait(200); await plug('LG Speakers'); await wait(200);
+        assert.equal(await frame.evaluate(() => harmonySinger.isRunning), false);
+    },
+    async 'headphones: asks when the name of the output does not say'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220');
+        for (const name of ['DELL U2720Q', 'JBL Flip 6', '']) {
+            await frame.evaluate(l => { window.outputName = l; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); }, name); await wait(100);
+            const r = await page.evaluate(() => ask('start', { key: 'C' }));
+            assert.deepEqual([r.error, r.state.running, r.state.output], ['confirm_headphones', false, 'unknown'], name);
+        }
+        assert.match(await frame.locator('#say').textContent(), /wearing headphones\?/);
+        await frame.locator('#sing').click(); await frame.waitForFunction(() => harmonySinger.isRunning);
+        assert.equal((await page.evaluate(() => ask('get_state'))).state.output, 'headphones');
+    },
+    async 'headphones: an output that changes while starting or idle does not undo what the person said'({ open }) {
+        const { page, frame } = await open('');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        await frame.evaluate(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = async c => { await new Promise(r => setTimeout(r, 800)); return real(c); }; });
+        const starting = page.evaluate(() => ask('start', { key: 'C', output: 'headphones' })); await wait(300);
+        await frame.evaluate(() => { window.outputName = 'MacBook Pro Speakers'; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
+        assert.equal((await starting).ok, true);
+        await page.evaluate(() => ask('stop'));
+        const queued = page.evaluate(() => ask('start', { key: 'C', output: 'headphones' }));
+        await frame.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
+        assert.equal((await queued).ok, true);
+    },
+    async 'Sing then Stop before the assistant answers: the late answer is refused'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220');
+        await page.evaluate(() => { window.refuse = true; });
+        await frame.locator('#sing').click(); await wait(200); await frame.locator('#sing').click(); await wait(200);
+        assert.deepEqual(await page.evaluate(() => got.filter(m => m.event).map(m => m.event)), ['ready', 'start_requested', 'start_cancelled']);
+        assert.equal((await page.evaluate(() => ask('start', window.asked))).error, 'stopped');
+        await wait(500); assert.deepEqual(await frame.evaluate(() => [harmonySinger.isRunning, singLabel.textContent, document.getElementById('say').textContent]), [false, 'Sing', 'Use headphones.']);
+        // Nobody answers: it gives up, says so, and refuses an answer after that.
+        await frame.locator('#sing').click(); await wait(8500);
+        assert.deepEqual(await frame.evaluate(() => [singLabel.textContent, document.getElementById('say').textContent]), ['Sing', 'The assistant did not answer. Press Sing to try again.']);
+        assert.equal((await page.evaluate(() => ask('start', window.asked))).error, 'stopped');
+        await page.evaluate(() => { window.refuse = false; }); await frame.locator('#sing').click(); await frame.waitForFunction(() => harmonySinger.isRunning);
+    },
+    async 'Stop while the browser is still asking for the microphone answers at once and leaves nothing open'({ open }) {
+        const { page, frame } = await open('');
+        await page.context().grantPermissions(['microphone'], { origin: ORIGIN });
+        await frame.evaluate(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.streams = [];
+            navigator.mediaDevices.getUserMedia = async c => { await new Promise(r => { window.sayYes = r; }); const s = await real(c); streams.push(s); return s; }; });
+        const starting = page.evaluate(() => ask('start', { key: 'C' })); await wait(500);
+        const changing = page.evaluate(() => ask('set', { mode: 'choir' })); await wait(100);
+        assert.equal(await frame.locator('#singLabel').textContent(), 'Stop');
+        await frame.locator('#sing').click();
+        assert.deepEqual([(await starting).error, (await changing).error], ['stopped', 'stopped']); await wait(100);
+        assert.equal(await frame.locator('#singLabel').textContent(), 'Sing');
+        const again = page.evaluate(() => ask('start', { key: 'D' }));
+        await frame.evaluate(() => sayYes()); await wait(1000); await frame.evaluate(() => sayYes());
+        assert.equal((await again).ok, true);
+        assert.deepEqual(await frame.evaluate(() => streams.map(s => s.getAudioTracks()[0].readyState)), ['ended', 'live']);
+    },
+    async 'stop during a change of voices answers stopped; a bad start while singing does not say it could not start'({ open }) {
+        const { page, frame } = await open('input=tone&freq=220&record=1');
+        await page.evaluate(() => ask('start', { key: 'C' }));
+        assert.equal(await frame.evaluate(() => harmonySinger.isRecording()), false);
+        assert.equal((await page.evaluate(() => ask('start', { key: 'H' }))).error, 'unknown_key');
+        await wait(100); assert.equal(await frame.locator('#say').textContent(), 'Singing with you.');
+        const change = await page.evaluate(() => { const c = ask('set', { mode: 'choir' }); return new Promise(r => setTimeout(r, 5)).then(() => ask('stop')).then(() => c); });
+        assert.equal(change.error, 'stopped');
     },
     async 'one long note is not enough to choose a key'({ open }) {
         const { page, frame } = await open('input=tone&freq=293.66');
@@ -185,6 +251,7 @@ const tests = {
                 await context.route('**/*', route => { const u = new URL(route.request().url()), file = path.join(ROOT, u.pathname);
                     if (u.pathname === '/host') return route.fulfill({ contentType: 'text/html', body: HOST });
                     return u.origin === ORIGIN && fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort(); });
+                await context.addInitScript(() => { window.outputName = 'Test Headphones'; if (navigator.mediaDevices) navigator.mediaDevices.enumerateDevices = async () => [{ kind: 'audiooutput', deviceId: 'default', label: window.outputName }]; });
                 const page = await context.newPage(); page.on('pageerror', e => errors.push(e.message));
                 await page.goto(`${host}/host?${auto ? 'auto=1&' : ''}src=${encodeURIComponent(`${ORIGIN}/assistant.html?${query}`)}`);
                 let frame; for (let i = 0; i < 100 && !(frame = page.frames().find(f => f.url().startsWith(ORIGIN + '/assistant.html'))); i++) await wait(50);

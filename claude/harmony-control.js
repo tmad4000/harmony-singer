@@ -4,7 +4,7 @@
  */
 (() => {
     'use strict';
-    const VERSION = 1;
+    const VERSION = 1, WAIT_MS = 8000;
     const CHOICES = {
         scale: ['major', 'minor'],
         mode: ['thirds', 'fifths', 'sixths', 'octaves', 'choir', 'barbershop', 'gospel', 'close'],
@@ -18,12 +18,27 @@
         constructor(engine, emit = () => {}) {
             this.h = engine; this.emit = emit; this.queue = Promise.resolve(); this.epoch = 0;
             this.stopReason = null; this.active = false; this.lastKey = null;
-            this.requested = 0;     // when the person pressed Sing and the assistant was asked for the microphone
+            this.request = null;    // { id } while the person has pressed Sing and the assistant has not answered yet
+            this.requests = 0; this.starting = false; this.output = '';
+            this.cancelled = new Set();     // how to answer every unfinished command as soon as a stop comes
+            this.trusted = null;    // an output that is not plainly headphones, but the person says it is
+            engine.params.delete('record');     // this page never records
             engine.holdForKey = true;
             engine.setOutputPosition(0);
             engine.onStop = () => this.stopped();
-            engine.onHeadphonesGone = label => { if (label !== this.trusted) { this.trusted = null; this.stop('needs_headphones'); } };
-            this.trusted = null;    // an output that looks like speakers, but the person says it is headphones
+            engine.onOutputChange = label => this.outputChanged(label);
+        }
+
+        /** Trust belongs to one output. While starting, `start` looks at the output itself. */
+        outputChanged(label) {
+            this.output = label;
+            if (label !== this.trusted) this.trusted = null;
+            if (this.active && this.outputProblem()) this.stop(this.outputProblem());
+        }
+
+        outputProblem() {
+            if (this.trusted !== null && this.output === this.trusted) return null;
+            return { speakers: 'needs_headphones', unknown: 'confirm_headphones', headphones: null }[window.HarmonyTheory.outputKind(this.output)];
         }
 
         /** Every setting is checked before any is applied, so a refused command changes nothing. */
@@ -34,6 +49,7 @@
                 if (value === undefined || value === null) continue;
                 if (name === 'key') { out.key = window.HarmonyTheory.normalizeKeyRoot(value); if (!out.key) throw fail('unknown_key'); }
                 else if (name === 'resume') { if (typeof value !== 'boolean') throw fail('unknown_resume'); out.resume = value; }
+                else if (name === 'request') { if (!Number.isInteger(value)) throw fail('unknown_request'); out.request = value; }
                 else if (!Object.hasOwn(CHOICES, name)) throw fail('unknown_setting');
                 else if (!CHOICES[name].includes(value)) throw fail('unknown_' + name);
                 else out[name] = value;
@@ -55,18 +71,27 @@
             if (cmd === 'stop') { this.stop('command'); return Promise.resolve(this.state()); }
             if (cmd !== 'start' && cmd !== 'set') return Promise.reject(fail('unknown_command'));
             let settings; try { settings = this.check(args); } catch (error) { return Promise.reject(error); }
+            if (settings.request !== undefined && settings.request !== this.request?.id) return Promise.reject(fail('stopped'));   // too late: Stop was pressed, or we gave up waiting
             const epoch = this.epoch, job = this.queue.then(async () => {
                 if (epoch !== this.epoch) throw fail('stopped');
                 if (cmd === 'set') { await this.apply(settings); return this.state(); }
                 return this.start(settings, epoch);
             });
             this.queue = job.catch(() => {});
-            return job;
+            // A stop answers at once, even while the browser is still showing its microphone question.
+            return new Promise((resolve, reject) => {
+                const cancel = () => reject(fail('stopped')); this.cancelled.add(cancel);
+                job.then(resolve, reject).finally(() => this.cancelled.delete(cancel));
+            });
         }
 
         async start(settings, epoch) {
+            clearTimeout(this.request?.timer); this.request = null; this.starting = true;
+            try { return await this.open(settings, epoch); } finally { if (epoch === this.epoch) this.starting = false; }
+        }
+
+        async open(settings, epoch) {
             const h = this.h;
-            this.requested = 0;
             await this.apply(settings);
             if (h.isRunning) return this.state();
             this.stopReason = null;
@@ -81,14 +106,17 @@
             if (epoch !== this.epoch) { if (h.isRunning) h.stop(); throw fail('stopped'); }
             if (!h.isRunning) throw fail({ NotAllowedError: 'mic_denied', SecurityError: 'mic_denied', NotFoundError: 'no_microphone', NotReadableError: 'mic_busy' }[h.lastError?.name] || 'failed');
             if (h.audioContext.state !== 'running') { this.stopReason = 'needs_tap'; h.stop(); throw fail('needs_tap'); }
-            // On speakers Harmony hears itself. `output: 'headphones'` is the person saying the browser has it wrong.
-            if (window.HarmonyTheory.soundsLikeSpeakers(h.outputLabel || '') && h.outputLabel !== this.trusted) {
-                if (settings.output !== 'headphones') { h.stop(); throw fail('needs_headphones'); }
-                this.trusted = h.outputLabel;
-            }
+            // On speakers Harmony hears itself. `output: 'headphones'` is the person saying what the browser cannot know.
+            this.output = await h.readOutputLabel();
+            if (epoch !== this.epoch) { if (h.isRunning) h.stop(); throw fail('stopped'); }
+            if (settings.output === 'headphones') this.trusted = this.output;
+            const problem = this.outputProblem();
+            if (problem) { h.stop(); throw fail(problem); }
             this.active = true;
             // After a pause for one spoken command the song is the same, so its key need not be found again.
-            if (settings.resume && h.keyRoot === 'auto' && this.lastKey) { h.detectedKey = { ...this.lastKey }; h.updateGains(); h.updateKeyStatus(); }
+            if (settings.resume && h.keyRoot === 'auto' && this.lastKey) {
+                h.pitchClassHist = this.lastKey.heard; h.detectedKey = this.lastKey.key; h.updateGains(); h.updateKeyStatus();   // with the notes behind it, or one long note would change it
+            }
             this.lastKey = null;
             const track = h.mediaStream?.getAudioTracks()[0];
             track?.addEventListener('ended', () => { if (h.mediaStream?.getAudioTracks()[0] === track) this.stop('interrupted'); });
@@ -96,14 +124,28 @@
         }
 
         stop(reason = 'user') {
-            this.epoch++; this.requested = 0;
+            this.withdraw();
+            this.epoch++; this.starting = false;
             this.stopReason = reason;
-            if (this.h.isRunning) this.lastKey = this.h.detectedKey;
+            for (const cancel of [...this.cancelled]) cancel();
+            if (this.h.isRunning) this.lastKey = this.h.detectedKey && { key: { ...this.h.detectedKey }, heard: this.h.pitchClassHist.slice() };
             if (this.h.isRunning || this.h.starting) this.h.stop();
         }
 
         /** Only the assistant knows whether the microphone is free, or allowed at all. It answers with `start` or `stop`. */
-        request(args) { this.requested = performance.now(); this.emit({ event: 'start_requested', args }); }
+        ask(args) {
+            this.withdraw();
+            const id = ++this.requests;
+            this.request = { id, timer: setTimeout(() => { this.withdraw(); this.onFail?.('no_answer'); }, WAIT_MS) };
+            this.emit({ event: 'start_requested', args: { ...args, request: id } });
+        }
+
+        /** The person changed their mind, or nobody answered. An answer that is already on its way is refused. */
+        withdraw() {
+            if (!this.request) return;
+            const { id, timer } = this.request; clearTimeout(timer); this.request = null;
+            this.emit({ event: 'start_cancelled', request: id });
+        }
 
         /** The engine stopped, for whatever reason: say so once, however it happened. */
         stopped() {
@@ -118,7 +160,8 @@
             return {
                 running: h.isRunning, waitingForKey: waiting, keySource: auto ? 'auto' : 'set',
                 key: waiting ? null : window.HarmonyTheory.keyDisplayName(k.root, k.type).replace(/ .*/, ''),
-                scale: h.currentScale, mode: h.currentMode, position: h.harmonyPosition, output: h.speakerMode ? 'speakers' : 'headphones'
+                scale: h.currentScale, mode: h.currentMode, position: h.harmonyPosition,
+                output: this.trusted !== null && this.output === this.trusted ? 'headphones' : window.HarmonyTheory.outputKind(this.output)
             };
         }
     }
@@ -132,7 +175,7 @@
             if (event.source !== parent || event.origin !== origin || parent === window || !m || m.v !== VERSION || typeof m.cmd !== 'string') return;
             if (m.cmd !== 'get_state') control.onCommand?.(m.cmd);
             try { post({ re: m.id, ok: true, state: await control.run(m.cmd, m.args) }); }
-            catch (error) { if (m.cmd === 'start') control.onFail?.(error.code || 'failed'); post({ re: m.id, ok: false, error: error.code || 'failed', state: control.state() }); }
+            catch (error) { if (m.cmd === 'start' && !control.h.isRunning) control.onFail?.(error.code || 'failed'); post({ re: m.id, ok: false, error: error.code || 'failed', state: control.state() }); }
         });
         post({ event: 'ready' });
     }

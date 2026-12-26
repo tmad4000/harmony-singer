@@ -185,6 +185,9 @@ class NoteTracker {
 /** Whether the browser's name for the output means loudspeakers. An unknown name does not. */
 const soundsLikeSpeakers = label => /speaker|built.in|internal/i.test(label) && !/headphone|airpod|bud|earphone/i.test(label);
 
+/** The same question with a third answer: many outputs (a monitor, a Bluetooth speaker, no name at all) could be either. */
+const outputKind = label => soundsLikeSpeakers(label) ? 'speakers' : /headphone|headset|airpod|bud|earphone/i.test(label) ? 'headphones' : 'unknown';
+
 function freqToMidi(freq) {
     return 12 * Math.log2(freq / 440) + 69;
 }
@@ -419,7 +422,7 @@ class HarmonySinger {
         this.extraProtection = false;
         this.speakerChecks=new Map();this.outputDefaultPending=!this.params.has('speaker');
         try{const saved=JSON.parse(localStorage.getItem('harmony-singer-settings-v1')||'{}');if(typeof saved.speaker==='boolean'||[0,1].includes(saved.outputProtection))this.outputDefaultPending=false;}catch(_){}
-        navigator.mediaDevices?.addEventListener?.('devicechange',async()=>{this.speakerChecks.clear();const label=await this.readOutputLabel();this.logEvent('device-change',{outputLabel:label});if(!this.speakerMode&&soundsLikeSpeakers(label)){if(this.onHeadphonesGone)this.onHeadphonesGone(label);else{this.setOutputPosition(1);this.onOutputSafetyChange?.();}}});
+        navigator.mediaDevices?.addEventListener?.('devicechange',async()=>{this.speakerChecks.clear();const label=await this.readOutputLabel();this.logEvent('device-change',{outputLabel:label});if(this.onOutputChange)this.onOutputChange(label);else if(!this.speakerMode&&soundsLikeSpeakers(label)){this.setOutputPosition(1);this.onOutputSafetyChange?.();}});
         // How speaker mode deals with its own sound coming back into the mic:
         //   canceller - our reference echo canceller (echo-canceller.js): subtracts the known playback,
         //               never turns the microphone down. Default.
@@ -2501,7 +2504,7 @@ class HarmonySinger {
     }
 }
 
-window.HarmonyTheory = { soundsLikeSpeakers, normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
+window.HarmonyTheory = { soundsLikeSpeakers, outputKind, normalizeKeyRoot, keyDisplayName, NoteTracker, harmonyShiftInKey, chordForNote, detectKeyFromHistogram, yinPitch, findSpectralPeaks, midiToName, freqToMidi, midiToFreq, SCALES, DEGREE_MODES, SEMITONE_MODES, GUARD };
 
 window.addEventListener('DOMContentLoaded', () => {
     window.harmonySinger = new HarmonySinger();

@@ -9,31 +9,31 @@ window.addEventListener('DOMContentLoaded', () => {
         mic_denied: 'The microphone is blocked. Allow it for this page, then press Sing.', no_microphone: 'No microphone was found.',
         mic_busy: 'Another app is using the microphone.', needs_tap: 'Press Sing to start.', could_not_change: 'Could not change the harmony. Press Sing to start again.',
         needs_headphones: 'The sound is going to speakers. Connect headphones, or press Sing if you are wearing them.',
+        confirm_headphones: 'Are you wearing headphones? If you are, press Sing.', no_answer: 'The assistant did not answer. Press Sing to try again.',
         failed: 'Harmony could not start. Press Sing to try again.', error: 'Harmony stopped because of a problem. Press Sing to start again.', interrupted: 'The microphone was taken away. Press Sing to start again.'
     };
-    const WAIT_MS = 8000;
     let problem = '';
-    const waiting = () => control.requested && performance.now() - control.requested < WAIT_MS;
-    const said = () => problem === PROBLEMS.needs_headphones ? { output: 'headphones' } : {};
+    const said = () => problem === PROBLEMS.needs_headphones || problem === PROBLEMS.confirm_headphones ? { output: 'headphones' } : {};
 
     connect(control);
     control.onFail = code => { if (code !== 'stopped') problem = PROBLEMS[code] || PROBLEMS.failed; render(); };
     control.onCommand = () => { problem = ''; };
+    const busy = () => h.isRunning || control.starting || !!control.request;
     const tell = control.emit;
     control.emit = message => { if (message.event === 'stopped') problem = PROBLEMS[message.reason] || ''; tell(message); render(); };
     const ask = (cmd, args) => {
         problem = ''; render();
         return control.run(cmd, args).catch(error => { if (error.code !== 'stopped') problem = PROBLEMS[error.code] || PROBLEMS.failed; }).finally(render);
     };
-    $('sing').onclick = () => { if (h.isRunning || h.starting || waiting()) { control.stop('user'); render(); } else { control.request(said()); problem = ''; render(); } };
+    $('sing').onclick = () => { if (busy()) { control.stop('user'); render(); } else { control.ask(said()); problem = ''; render(); } };
     $('keyPick').onchange = e => ask('set', { key: e.target.value });
     $('scalePick').onchange = e => ask('set', { scale: e.target.value });
     chips.forEach(c => { c.onclick = () => ask('set', { mode: c.dataset.mode, ...(c.dataset.position ? { position: c.dataset.position } : {}) }); });
 
     function render() {
-        const s = control.state(), on = !!(s.running || h.starting || waiting());
+        const s = control.state(), on = busy();
         document.body.classList.toggle('singing', on);
-        $('sing').setAttribute('aria-pressed', String(on)); $('singLabel').textContent = on ? 'Stop' : 'Sing';
+        $('singLabel').textContent = on ? 'Stop' : 'Sing';
         $('keyPick').value = h.keyRoot; $('scalePick').value = s.scale;
         $('keyPick').options[0].textContent = h.keyRoot === 'auto' && s.key && s.running ? `Auto · ${s.key}` : 'Auto';
         chips.forEach(c => c.setAttribute('aria-pressed', String(c.dataset.mode === s.mode && (!c.dataset.position || c.dataset.position === s.position))));
