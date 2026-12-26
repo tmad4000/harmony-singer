@@ -46,6 +46,32 @@ const tests = {
         await p.waitForFunction(() => !harmonySinger.isRunning, null, { timeout: 6000 });
         assert.match(await p.evaluate(() => document.getElementById('status').textContent), /stopped because of a problem/);
     },
+    async 'a fault in every third frame also stops the app'(open) {
+        const p = await open('freq=220&key=C');       // the howl guard runs every third frame: it must not die quietly
+        await p.evaluate(() => { harmonySinger.analyseSpectrum = () => { throw new Error('synthetic fault'); }; });
+        await p.waitForFunction(() => !harmonySinger.isRunning, null, { timeout: 9000 });
+        assert.equal(await p.evaluate(() => harmonySinger.log.filter(e => e.during === 'pitch-tracking').length), 1, 'logged once, not every time');
+    },
+    async 'a failed retune is tried again'(open) {
+        const p = await open('freq=220&key=C');
+        const got = await p.evaluate(async () => { const h = harmonySinger, real = h.applyHarmonyForMidi; let threw = 0;
+            h.applyHarmonyForMidi = function (...a) { if (threw++ < 2) throw new Error('synthetic fault'); return real.apply(this, a); };
+            h.setTestFrequency(293.66); await new Promise(r => setTimeout(r, 900)); return { running: h.isRunning, threw, target: h.measureVoices().voices.upper.targetNote }; });
+        assert.ok(got.running && got.threw >= 3, JSON.stringify(got)); assert.equal(got.target, 'F4');
+    },
+    async 'voices nobody is waiting for may fail without stopping the song'(open) {
+        const p = await open('freq=220&key=C');
+        const got = await p.evaluate(async () => { const h = harmonySinger, real = window.SignalsmithStretch;
+            window.SignalsmithStretch = () => new Promise((_, no) => setTimeout(() => no(new Error('synthetic load failure')), 300));
+            h.setMode('choir'); h.setMode('thirds'); window.SignalsmithStretch = real;
+            await new Promise(r => setTimeout(r, 900)); return { running: h.isRunning, voices: Object.keys(h.pitchShifters).sort() }; });
+        assert.deepEqual(got, { running: true, voices: ['lower', 'upper'] });
+    },
+    async 'a half step sung a little off still changes the harmony'(open) {
+        const p = await open('freq=261.63&key=C');
+        const got = await p.evaluate(async f => { harmonySinger.setTestFrequency(f); await new Promise(r => setTimeout(r, 900)); return harmonySinger.stableMidi; }, cents(246.94, 35));
+        assert.equal(got, 59, 'C to a B sung 35 cents sharp');
+    },
     async 'the last of several quick mode changes wins'(open) {
         const p = await open('freq=220&key=C');
         for (const [sequence, voices] of [[['choir', 'thirds'], ['lower', 'upper']], [['choir', 'thirds', 'gospel', 'sixths', 'choir'], ['alto', 'bass', 'soprano', 'tenor']], [['jazz', 'fifths', 'choir', 'octaves'], ['lower', 'upper']]]) {

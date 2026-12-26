@@ -132,35 +132,35 @@ function keyDisplayName(root, type) {
 /**
  * Turns a stream of pitch estimates into the sung note.
  * - Within a note, a pitch may wander `hold` semitones from the note's centre (past the half-way point)
- *   before another note is considered, so vibrato near a boundary cannot make the harmony flap.
+ *   before another note is considered, so vibrato near a boundary cannot make the harmony flap. A pitch that
+ *   stays past half-way for `settleFrames` is no swing of vibrato: it is the next note, sung a little off.
  * - A new note must be heard for `leapFrames` frames in a row, or `nearFrames` for a neighbouring semitone,
  *   which is where vibrato and real steps look alike.
  * - Raw estimates are used, never an average across two notes: averaging invents notes nobody sang.
  */
 class NoteTracker {
-    constructor({ hold = 0.7, leapFrames = 2, nearFrames = 3, gapFrames = 8 } = {}) {
-        Object.assign(this, { hold, leapFrames, nearFrames, gapFrames });
+    constructor({ hold = 0.7, leapFrames = 2, nearFrames = 3, settleFrames = 8, gapFrames = 8 } = {}) {
+        Object.assign(this, { hold, leapFrames, nearFrames, settleFrames, gapFrames });
         this.reset();
     }
-    reset() { this.note = null; this.candidate = null; this.frames = 0; this.silent = 0; this.fresh = true; }
+    reset() { this.note = null; this.silent = 0; this.fresh = true; this.forget(); }
+    forget() { this.candidate = null; this.heard = 0; this.beyond = 0; }
     /** No voice this frame. After a short rest the next note is judged on its own, not against the last one. */
     rest() {
-        this.candidate = null; this.frames = 0;
+        this.forget();
         if (++this.silent >= this.gapFrames) this.fresh = true;
     }
     /** @param {number} midi fractional MIDI pitch. @returns {number|null} the current note. */
     update(midi) {
         this.silent = 0;
-        if (this.note !== null && !this.fresh && Math.abs(midi - this.note) <= this.hold) {
-            this.candidate = null; this.frames = 0;
-            return this.note;
-        }
-        const near = Math.round(midi);
-        if (near === this.candidate) this.frames++; else { this.candidate = near; this.frames = 1; }
-        const needed = this.note !== null && !this.fresh && Math.abs(near - this.note) === 1 ? this.nearFrames : this.leapFrames;
-        if (this.frames >= needed) {
-            this.note = near; this.fresh = false; this.candidate = null; this.frames = 0;
-        }
+        const near = Math.round(midi), settled = this.note !== null && !this.fresh;
+        if (settled && near === this.note) { this.forget(); return this.note; }
+        if (near !== this.candidate) { this.forget(); this.candidate = near; }
+        this.heard++;                                                                   // frames in a row on this new note
+        this.beyond = settled && Math.abs(midi - this.note) > this.hold ? this.beyond + 1 : 0;   // of those, past the hold
+        const arrived = !settled ? this.heard >= this.leapFrames
+            : this.beyond >= (Math.abs(near - this.note) === 1 ? this.nearFrames : this.leapFrames) || this.heard >= this.settleFrames;
+        if (arrived) { this.note = near; this.fresh = false; this.forget(); }
         return this.note;
     }
 }
@@ -446,7 +446,7 @@ class HarmonySinger {
         this.smoothedPitch = null;
         this.stableMidi = null;
         this.noteTracker = new NoteTracker();
-        this.trackingErrors = 0;    // consecutive failed control frames
+        this.trackingErrors = [];   // when recent control frames failed
         this.voiceBuild = 0;        // newest voice build; an older one that finishes late is discarded
         this.pitchClassHist = new Float32Array(12);
         this.lastKeyScan = 0;
@@ -1821,6 +1821,7 @@ class HarmonySinger {
             }
         } catch (error) {
             discard();
+            if (build !== this.voiceBuild) return false;    // nobody is waiting for these voices any more
             throw error;
         }
         this.stableMidi = null;
@@ -2030,20 +2031,22 @@ class HarmonySinger {
     startPitchDetection() {
         this.lastDetectAt=0;this.quietVoiceGate=new HarmonyQuietVoice.QuietVoiceGate();
         const buf = new Float32Array(this.pitchAnalyser.fftSize);
-        this.trackingErrors = 0;
+        this.trackingErrors = [];
         const run = this.pitchRun = {};
-        // Always schedules the next frame, whatever happened in this one. A fault that does not clear within
-        // about a second stops the app: it must not say it is listening when it is not.
+        // Always schedules the next frame, whatever happened in this one. 30 failures within 5 s stop the app: it
+        // must not say it is listening when it is not. Counted over time, not in a row, because some of the work
+        // (the howl guard) runs only every third frame.
         const detect = () => {
             if (!this.isRunning || run !== this.pitchRun) return;
             try {
                 frame();
-                this.trackingErrors = 0;
             } catch (error) {
-                if (++this.trackingErrors === 1) {
+                const now = performance.now();
+                this.trackingErrors = this.trackingErrors.filter(t => now - t < 5000).concat(now);
+                if (this.trackingErrors.length === 1) {
                     console.error('Pitch tracking error:', error);
                     this.logEvent('error', { message: String(error?.message), name: error?.name, during: 'pitch-tracking' });
-                } else if (this.trackingErrors >= 30) {
+                } else if (this.trackingErrors.length >= 30) {
                     this.lastError = error;
                     this.stop();
                     this.setStatus('Harmony stopped because of a problem. Press Start singing to try again.', 'error');
@@ -2131,8 +2134,8 @@ class HarmonySinger {
                 }
                 const midi = this.noteTracker.update(freqToMidi(this.smoothedPitch));
                 if (midi !== null && midi !== this.stableMidi) {
-                    this.stableMidi = midi;
                     this.applyHarmonyForMidi(midi);
+                    this.stableMidi = midi;     // only once applied, so a failure is tried again
                 }
                 if (midi !== null && this.keyRoot === 'auto' && this.harmonicVoice) this.accumulateKeyEvidence(midi, now);
                 if (midi !== null) this.updatePitchDisplay(this.smoothedPitch, midi);

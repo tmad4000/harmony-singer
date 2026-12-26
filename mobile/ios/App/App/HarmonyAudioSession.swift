@@ -194,7 +194,8 @@ extension HarmonyViewController: WKScriptMessageHandler {
     static let smokeScript = #"""
     (()=>{
       const failureMode=false;const realMic=false;
-      const result={secureContext:window.isSecureContext,origin:location.origin,test:'native-default-recording-notice',syntheticMic:!realMic,realUploads:0,requests:[],paintedFrames:0,errors:[]};
+      const result={secureContext:window.isSecureContext,origin:location.origin,test:'native-recording-notice',syntheticMic:!realMic,realUploads:0,requests:[],paintedFrames:0,errors:[]};
+      try{localStorage.setItem('harmony-debug-v2','on');}catch(_){} // recording is opt-in; this check is about the notice
       let firstPaint=null,done=false;
       const realFetch=window.fetch.bind(window);
       const visible=()=>{const n=document.getElementById('firstDebugNotice');if(!n)return false;const r=n.getBoundingClientRect(),s=getComputedStyle(n);return !n.hidden&&r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0&&s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0&&n.textContent.includes('Ideaflow');};
@@ -227,6 +228,7 @@ extension HarmonyViewController {
     static let outputProbeScript = #"""
     (()=>{
      const initialProtection=false;
+     try{localStorage.setItem('harmony-debug-v2','on');}catch(_){} // recording is opt-in; this probe needs a recorded chunk
     const result={test:'build5-WK-output-while-real-capture',realCapture:false,syntheticStimulus:true,realUploads:0,requests:[],samples:[],sessionPhases:[],processorErrors:[],errors:[]};
      const realFetch=window.fetch.bind(window),realGUM=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);let realStream,oscillators=[],finished=false;
      window.fetch=async(input,options)=>{const u=typeof input==='string'?input:input.url;if(u.includes('globalbr.ai/api/ingest/harmony/v1')){result.requests.push({path:new URL(u).pathname,method:input instanceof Request?input.method:options?.method||'GET'});return new Response('{"error":"output_probe_no_network"}',{status:503,headers:{'Content-Type':'application/json'}});}return realFetch(input,options);};
